@@ -1,10 +1,12 @@
 """Exercise the SmallCache Geo SOPs with Houdini 22 hython."""
 
 import argparse
+import json
 import math
 from pathlib import Path
 import random
 import struct
+import zlib
 
 import hou
 
@@ -122,6 +124,83 @@ def stash(obj, geometry, name):
     return node
 
 
+def prototype_frame(path, predicted, bad_index=False):
+    point_codes = ((0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0), (8, 0, 0), (8, 4, 0))
+    quads = ((1, 2, 3, 0), (4, 5, 2, 1))
+    point_uv = point_codes
+    corner_uv = [point_uv[p] for quad in quads for p in quad]
+    corner_uv[6] = (0, 8, 0)
+    meta = {"position_step": 0.25, "uv_step": 0.125, "groups": ["front", "shared"],
+            "polygon": "closed quads", "uv_default": [0.0, 0.125, 0.25],
+            "uv_qualifier": "Texture Coord", "streams": {}}
+    parts = []
+
+    def stream(name, rows, prediction=0):
+        if prediction == 2:
+            rows = [rows[0]] + [tuple(a - b for a, b in zip(current, previous))
+                                 for previous, current in zip(rows, rows[1:])]
+        raw = struct.pack("<" + "i" * sum(map(len, rows)), *(value for row in rows for value in row))
+        # C-Blosc's memcpy block representation is valid for tiny uncompressed streams.
+        block = struct.pack("<BBBBIII", 2, 1, 2, 4, len(raw), len(raw), len(raw) + 16) + raw
+        meta["streams"][name] = [[len(rows), len(rows[0])], "<i4", prediction, len(block)]
+        parts.append(block)
+
+    if predicted:
+        order = tuple(dict.fromkeys(p for quad in quads for p in quad))
+        zz = lambda value: 2 * value if value >= 0 else -2 * value - 1
+        tracks = tuple(tuple(map(zz, (track[0], *(b - a for a, b in zip(track, track[1:])))))
+                       for track in zip(*(point_codes[p] for p in order)))
+        stream("positions_first_use", tracks)
+        stream("indices_planar", list(zip(*quads)))
+        stream("point_uv", point_uv, 2)
+        stream("seam_uv", (corner_uv[6],))
+        stream("seam_locations", ((6,),))
+    else:
+        stream("positions", point_codes)
+        stream("indices", ((99, *quads[0][1:]), quads[1]) if bad_index else quads)
+        stream("uv", corner_uv)
+    stream("groups", ((3,), (2,)), 2)
+    metadata = json.dumps(meta).encode()
+    body = metadata + b"".join(parts)
+    path.write_bytes(struct.pack("<4sII", b"SCPG", len(metadata), zlib.crc32(body)) + body)
+    return point_codes, quads, corner_uv
+
+
+def check_experimental_loader(reader, output):
+    def fails(path, message):
+        set_path(reader, path)
+        try:
+            reader.cook(force=True)
+        except hou.OperationFailed:
+            pass
+        assert any(message in error for error in reader.errors()), reader.errors()
+
+    direct = output / "direct.scgeo-probe"
+    predicted = output / "predicted.scgeo-probe"
+    positions, quads, uv = prototype_frame(direct, predicted=False)
+    prototype_frame(predicted, predicted=True)
+    fails(direct, ".fcache")
+    reader.parm("experimentalprototype").set(1)
+    for path in (predicted, direct):
+        set_path(reader, path)
+        geo = cooked(reader)
+        assert geo.pointFloatAttribValues("P") == tuple(x * 0.25 for p in positions for x in p)
+        assert geo.vertexFloatAttribValues("uv") == tuple(x * 0.125 for p in uv for x in p)
+        attr = geo.findVertexAttrib("uv")
+        assert attr.qualifier() == "Texture Coord" and attr.defaultValue() == (0.0, 0.125, 0.25)
+        assert tuple(tuple(v.point().number() for v in p.vertices()) for p in geo.prims()) == quads
+        assert all(p.isClosed() for p in geo.prims())
+        assert [p.number() for p in geo.findPrimGroup("front").prims()] == [0]
+        assert [p.number() for p in geo.findPrimGroup("shared").prims()] == [0, 1]
+    invalid = output / "invalid-index.scgeo-probe"
+    prototype_frame(invalid, predicted=False, bad_index=True)
+    fails(invalid, "invalid point index")
+    checksum = output / "invalid-checksum.scgeo-probe"
+    checksum.write_bytes(direct.read_bytes()[:-1])
+    fails(checksum, "checksum")
+    reader.parm("experimentalprototype").set(0)
+
+
 def attribute_rule(node, index, owner, pattern, accuracy, tolerance=0):
     node.parm(f"attributeowner{index}").set(owner)
     node.parm(f"attributematch{index}").set(pattern)
@@ -190,6 +269,92 @@ def check_lossy_overrides(obj, writer, reader, source, output):
     assert expected.primFloatAttribValues("foam") == actual.primFloatAttribValues("foam")
 
 
+def experimental_sources(obj, surface):
+    mixed = hou.Geometry()
+    mixed.merge(cooked(surface))
+    for indices in ((0, 1, 98), (1, 2, 3, 4, 103)):
+        primitive = mixed.createPolygon()
+        for i in indices:
+            primitive.addVertex(mixed.point(i))
+    uv = mixed.findVertexAttrib("uv")
+    for primitive in mixed.prims():
+        for vertex in primitive.vertices():
+            x, _, z = vertex.point().position()
+            vertex.setAttribValue(uv, (x / 5, z / 5, 0.0))
+    mixed.prim(1).vertices()[0].setAttribValue(uv, (0.75, -0.5, 0.0))
+    # Exercise exact point attributes when the point-order optimizer permutes P internally.
+    cloud = hou.Geometry()
+    order = list(range(32768))
+    random.Random(12).shuffle(order)
+    cloud.createPoints([
+        ((i % 128) * 0.82137 + 0.0017, ((i // 128) % 32) * 2.5511, (i // 4096) * 5.3677)
+        for i in order
+    ])
+    cloud.addAttrib(hou.attribType.Point, "id", -1)
+    cloud.setPointIntAttribValues("id", order)
+    cloud.addAttrib(hou.attribType.Point, "label", "")
+    cloud.setPointStringAttribValues("label", ["even" if i % 2 == 0 else "odd" for i in order])
+    return stash(obj, mixed, "experimental_polys"), stash(obj, cloud, "experimental_points")
+
+
+def experimental_chunk_kinds(data):
+    count, directory = struct.unpack_from("<IQ", data, 12)
+    for _ in range(count):
+        start, end, role, name_length = struct.unpack_from("<QQBH", data, directory)
+        directory += 19 + name_length
+        if role == 6:
+            kinds = set()
+            while start < end:
+                kind, _, _, _, _, stored_size, _ = struct.unpack_from("<BBHIIII", data, start)
+                kinds.add(kind)
+                start += 20 + stored_size
+            return kinds
+    return set()
+
+
+def check_experimental_cache(obj, cache, surface, interleaved, output):
+    mixed, cloud = experimental_sources(obj, surface)
+    cache.parm("experimentalprototype").set(1)
+    cache.parm("preset").set("compact")
+    cache.parm("attributeoverrides").set(1)
+    attribute_rule(cache, 1, "vertex", "uv", "absolute", 0.001)
+    for name, source in (("mixed", mixed), ("pointcloud", cloud), ("interleaved", interleaved)):
+        cache.parm("loadfromdisk").set(0)
+        cache.setInput(0, source)
+        path = output / f"experimental-{name}.fcache"
+        set_path(cache, path)
+        expected = cooked(source)
+        save(cache)
+        assert cache.parm("loadfromdisk").eval()
+        data = path.read_bytes()
+        assert struct.unpack_from("<4sHH", data) == (b"SCGE", 1, 1)
+        actual = cooked(cache)
+        assert_structure(expected, actual)
+        left, right = expected.pointFloatAttribValues("P"), actual.pointFloatAttribValues("P")
+        error = max(math.dist(left[i:i+3], right[i:i+3]) for i in range(0, len(left), 3))
+        assert error <= 0.005000001
+        if name == "mixed":
+            assert {7, 10, 11, 12} <= experimental_chunk_kinds(data)
+            assert 0 < error
+            a, b = expected.vertexFloatAttribValues("uv"), actual.vertexFloatAttribValues("uv")
+            assert 0 < max(abs(x - y) for x, y in zip(a, b)) <= 0.001
+            assert expected.primStringAttribValues("name") == actual.primStringAttribValues("name")
+            assert expected.vertexFloatAttribValues("uv") == cooked(source).vertexFloatAttribValues("uv")
+        elif name == "pointcloud":
+            assert {8, 9} <= experimental_chunk_kinds(data)
+            assert 0 < error
+            assert expected.pointIntAttribValues("id") == actual.pointIntAttribValues("id")
+            assert expected.pointStringAttribValues("label") == actual.pointStringAttribValues("label")
+        else:
+            assert expected.vertexFloatAttribValues("corner") == actual.vertexFloatAttribValues("corner")
+
+    # A disabled experimental setting can still play a frame that describes its own layout.
+    cache.parm("experimentalprototype").set(0)
+    assert_structure(expected, cooked(cache))
+    cache.parm("loadfromdisk").set(0)
+    cache.parm("attributeoverrides").set(0)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
@@ -207,6 +372,13 @@ def main():
     assert writer.type().description() == "SmallCache Geo Encode"
     assert reader.type().description() == "SmallCache Geo Decode"
     assert cache.type().description() == "SmallCache Geo"
+    available = hou.sopNodeTypeCategory().nodeTypes()
+    visible = {name for name, node_type in available.items()
+               if name.startswith("smallcache_") and not node_type.hidden()}
+    assert visible == {"smallcache_vdb", "smallcache_geo"}, visible
+    cache.parm("loadfromdisk").set(1)
+    check_experimental_loader(cache, output)
+    cache.parm("loadfromdisk").set(0)
 
     for kind, source in (("particles", cloud), ("surface", surface), ("empty", stash(obj, hou.Geometry(), "empty"))):
         writer.setInput(0, source)
@@ -257,6 +429,7 @@ def main():
     assert expected.vertexFloatAttribValues("corner") == actual.vertexFloatAttribValues("corner")
 
     check_lossy_overrides(obj, writer, reader, surface, output)
+    check_experimental_cache(obj, cache, surface, interleaved, output)
 
     switch = obj.createNode("switch")
     switch.setInput(0, cloud)
@@ -313,6 +486,7 @@ def main():
     if args.background:
         set_path(cache, output / "background.$F4.fcache")
         cache.parm("loadfromdisk").set(0)
+        cache.parm("experimentalprototype").set(1)
         cache.parm("attributeoverrides").set(1)
         attribute_rule(cache, 1, "point", "v", "exact")
         hou.setFrame(2)

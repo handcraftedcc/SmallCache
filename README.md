@@ -4,13 +4,7 @@ SmallCache is a CPU cache for Houdini geometry and VDB volumes. Each frame has i
 
 ## Houdini workflow
 
-Open the SOP Tab menu and choose **SmallCache ▸ VDB** or **SmallCache ▸ Geo**.
-
-| Node | Use |
-| --- | --- |
-| **SmallCache VDB** / **SmallCache Geo** | Pass through the input, write a cache, and switch to **Load from Disk** for playback. |
-| **SmallCache VDB Encode** / **SmallCache Geo Encode** | Write the input to disk and keep the pass-through output. |
-| **SmallCache VDB Decode** / **SmallCache Geo Decode** | Load a cache or frame sequence without an input. **Reload Cache** rereads the file. |
+Open the SOP Tab menu and choose **SmallCache VDB** or **SmallCache Geo**. Both nodes pass through the input, save caches, and switch to **Load from Disk** for playback. You can also create either node with no input and enable **Load from Disk** to open an existing cache. **Reload Cache** rereads the file. Encode and Decode node types are hidden from the menu and remain available to existing scenes.
 
 Pick **Single Frame** for the current frame or **Frame Range** for an inclusive range with a custom increment. Use a frame token such as `$F4` in the file path for a range. The combined cache node switches to disk playback after a successful save if it wrote the current frame.
 
@@ -35,7 +29,19 @@ Point `P` uses the position setting. Integer IDs, the attribute named `id`, Floa
 | Compact | 0.005 | 0.005 | Zstandard |
 | Preview | 0.025 | 0.025 | LZ4 |
 
-The [Geo format specification](docs/geo_format_spec.md) describes the first container version. Cache sizes and speed depend on the geometry and the allowed error. Use the benchmark command below to compare a frame with native `.bgeo.sc`.
+The [Geo format specification](docs/geo_format_spec.md) describes the container. Cache sizes and speed depend on the geometry and the allowed error. Use the benchmark command below to compare a frame with native `.bgeo.sc`.
+
+#### Experimental Geometry
+
+Enable **Experimental Geometry** on **SmallCache Geo**, choose your error limits, and save to a `.fcache` path. The mode supports triangles, quads, n-gons, open polygons, and point clouds, including mixed polygon sizes. It preserves point numbers, connectivity, topology, groups, and attribute definitions. Only numeric values allowed by the selected tolerances can change. Each frame is independently readable.
+
+Polygon meshes can store point references separately and reuse quantized vertex UVs across corners while preserving seams. The encoder compares spatial and original point ordering for point clouds and includes the inverse ordering cost in its choice. Exact position settings and data outside the experimental streams use the standard cache representation. Edge groups and special primitives use native connectivity.
+
+The CLI accepts `smallcache geo encode input.bgeo.sc output.fcache --preset compact --experimental`. The reader detects the experimental `.fcache` layout automatically.
+
+Earlier `.scgeo-probe` frames can also be opened with **Experimental Geometry** and **Load from Disk** enabled.
+
+The HDK-linked CLI also supports `smallcache geo decode input.scgeo-probe output.bgeo.sc --experimental`.
 
 ### SmallCache VDB
 

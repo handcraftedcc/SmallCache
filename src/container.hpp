@@ -10,9 +10,12 @@ namespace fastvdb {
 
 enum class ContainerKind : std::uint8_t { VDB, Geometry };
 enum class ChunkKind : std::uint8_t {
-    Metadata = 1, Tiles = 2, Leaves = 3, Native = 4, FloatTuples = 5, VertexOrder = 6
+    Metadata = 1, Tiles = 2, Leaves = 3, Native = 4, FloatTuples = 5, VertexOrder = 6,
+    Connectivity = 7, PointOrder = 8, Positions = 9, PointUV = 10, SeamCorners = 11, SeamUV = 12
 };
 constexpr std::uint16_t zstandardMinorVersion = 2;
+constexpr std::uint16_t geometryLayoutMinorVersion = 1;
+constexpr std::uint8_t geometryLayoutStream = 6;
 
 struct Chunk {
     ChunkKind kind;
@@ -31,7 +34,8 @@ struct StreamEntry {
     std::uint64_t end = 0;
 };
 
-Chunk pack(ChunkKind kind, std::uint32_t count, Bytes data, SecondaryCompression secondary);
+Chunk pack(ChunkKind kind, std::uint32_t count, Bytes data, SecondaryCompression secondary,
+           unsigned shuffleWidth = 0);
 Bytes unpack(Chunk chunk, ReadProfile::Duration* checksumTime = nullptr,
              ReadProfile::Duration* decompressTime = nullptr);
 

@@ -2,6 +2,7 @@
 
 #include "binary.hpp"
 #include "container.hpp"
+#include "geometry_layout.hpp"
 
 #include <tbb/parallel_for.h>
 #include <algorithm>
@@ -270,9 +271,9 @@ GeoSettings geoSettings(GeoPreset preset)
 
 void writeGeometry(const std::filesystem::path& path, const GeoSettings& settings,
                    std::span<const FloatSource> attributes, const NativeSource& native,
-                   std::span<const std::uint64_t> vertexOrder, const Check& check)
+                   std::span<const std::uint64_t> vertexOrder, const Check& check, const GeoLayout& layout)
 {
-    Writer writer(path, 0, ContainerKind::Geometry);
+    Writer writer(path, layout.empty() ? 0 : fastvdb::geometryLayoutMinorVersion, ContainerKind::Geometry);
     std::set<std::pair<AttributeOwner, std::string>> seen;
     for (const auto& source : attributes) {
         const auto& attr = source.attribute;
@@ -295,6 +296,7 @@ void writeGeometry(const std::filesystem::path& path, const GeoSettings& setting
             offset += count;
         }
     }
+    if (!layout.empty()) writeGeoLayout(writer, layout, settings.compression, check);
     if (!vertexOrder.empty()) {
         writer.beginStream("", vertexOrderStream);
         while (!vertexOrder.empty()) {
@@ -320,7 +322,8 @@ void writeGeometry(const std::filesystem::path& path, const GeoSettings& setting
 }
 
 void readGeometry(const std::filesystem::path& path, const NativeSink& native,
-                  const AttributeSink& attribute, const VertexOrderSink& vertexOrder, const Check& check)
+                  const AttributeSink& attribute, const VertexOrderSink& vertexOrder, const Check& check,
+                  const GeoLayoutSink& layout)
 {
     Reader reader(path, ContainerKind::Geometry);
     const auto& entries = reader.streams();
@@ -356,6 +359,12 @@ void readGeometry(const std::filesystem::path& path, const NativeSink& native,
             while (!remaining.empty()) order.push_back(get<std::uint64_t>(remaining));
         }
         vertexOrder(order);
+        streams = streams.first(streams.size() - 1);
+    }
+    if (!streams.empty() && streams.back().components == fastvdb::geometryLayoutStream) {
+        if (!layout) throw std::runtime_error("SmallCache Geo requires an experimental geometry decoder");
+        reader.beginStream(streams.back());
+        layout(readGeoLayout(reader, check));
         streams = streams.first(streams.size() - 1);
     }
     std::set<std::pair<AttributeOwner, std::string>> seen;
@@ -399,6 +408,10 @@ std::vector<GeoStreamInfo> geometryInfo(const std::filesystem::path& path)
     const Reader reader(path, ContainerKind::Geometry);
     std::vector<GeoStreamInfo> streams;
     for (const auto& entry : reader.streams()) {
+        if (entry.components == fastvdb::geometryLayoutStream) {
+            streams.push_back({"Experimental geometry", entry.end - entry.begin, {}});
+            continue;
+        }
         if (entry.components == vertexOrderStream) {
             streams.push_back({"Vertex order", entry.end - entry.begin, {}});
             continue;

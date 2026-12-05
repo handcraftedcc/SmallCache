@@ -1,9 +1,9 @@
 #include "container.hpp"
 #include "binary.hpp"
+#include "checksum.hpp"
 #include "timing.hpp"
 
 #include <blosc.h>
-#include <array>
 #include <chrono>
 #include <random>
 #include <string_view>
@@ -27,40 +27,6 @@ constexpr std::uint32_t chunkLimit = 16 * 1024 * 1024;
 constexpr std::uint32_t gridLimit = 65536;
 constexpr std::uint32_t nameLimit = 4096;
 
-constexpr auto crcTables = [] {
-    std::array<std::array<std::uint32_t, 256>, 8> tables{};
-    for (unsigned i = 0; i < tables[0].size(); ++i) {
-        std::uint32_t value = i;
-        for (int bit = 0; bit < 8; ++bit) {
-            value = (value >> 1) ^ (0xedb88320u * (value & 1));
-        }
-        tables[0][i] = value;
-    }
-    for (unsigned i = 1; i < tables.size(); ++i) {
-        for (unsigned j = 0; j < tables[i].size(); ++j) {
-            const auto previous = tables[i - 1][j];
-            tables[i][j] = (previous >> 8) ^ tables[0][previous & 255];
-        }
-    }
-    return tables;
-}();
-
-std::uint32_t accumulateChecksum(std::uint32_t crc, std::span<const std::uint8_t> data)
-{
-    const auto* byte = data.data();
-    for (std::size_t remaining = data.size(); remaining >= 8; remaining -= 8, byte += 8) {
-        const auto prefix = crc ^ (std::uint32_t(byte[0]) | (std::uint32_t(byte[1]) << 8) |
-                                   (std::uint32_t(byte[2]) << 16) | (std::uint32_t(byte[3]) << 24));
-        crc = crcTables[7][prefix & 255] ^ crcTables[6][(prefix >> 8) & 255] ^
-              crcTables[5][(prefix >> 16) & 255] ^ crcTables[4][prefix >> 24] ^
-              crcTables[3][byte[4]] ^ crcTables[2][byte[5]] ^ crcTables[1][byte[6]] ^ crcTables[0][byte[7]];
-    }
-    for (std::size_t i = 0; i < data.size() % 8; ++i) {
-        crc = (crc >> 8) ^ crcTables[0][(crc ^ byte[i]) & 255];
-    }
-    return crc;
-}
-
 void writeBytes(std::ostream& stream, const Bytes& data)
 {
     stream.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
@@ -83,7 +49,8 @@ void cleanup(const std::filesystem::path& temporary, const std::filesystem::path
 
 } // namespace
 
-Chunk pack(ChunkKind kind, std::uint32_t count, Bytes data, SecondaryCompression secondary)
+Chunk pack(ChunkKind kind, std::uint32_t count, Bytes data, SecondaryCompression secondary,
+           unsigned shuffleWidth)
 {
     if (data.empty() || data.size() > chunkLimit) throw std::runtime_error("Invalid FastVDB chunk size");
     Chunk chunk{kind, SecondaryCompression::None, count, static_cast<std::uint32_t>(data.size()), {}};
@@ -99,7 +66,9 @@ Chunk pack(ChunkKind kind, std::uint32_t count, Bytes data, SecondaryCompression
             throw std::runtime_error("This C-Blosc build does not support Zstandard");
         }
         chunk.data.resize(data.size());
-        const int size = blosc_compress_ctx(1, BLOSC_NOSHUFFLE, 1, data.size(), data.data(),
+        const int size = blosc_compress_ctx(shuffleWidth ? 5 : 1,
+                                            shuffleWidth ? BLOSC_BITSHUFFLE : BLOSC_NOSHUFFLE,
+                                            shuffleWidth ? shuffleWidth : 1, data.size(), data.data(),
                                             chunk.data.data(), chunk.data.size(), compressor, 0, 1);
         if (size < 0 && secondary == SecondaryCompression::Zstandard) {
             throw std::runtime_error("Could not compress FastVDB chunk with Zstandard");
@@ -251,7 +220,7 @@ Reader::Reader(const std::filesystem::path& path, ContainerKind kind)
     }
     const auto majorVersion = get<std::uint16_t>(in);
     minorVersion = get<std::uint16_t>(in);
-    const auto latestMinor = kind == ContainerKind::VDB ? zstandardMinorVersion : 0;
+    const auto latestMinor = kind == ContainerKind::VDB ? zstandardMinorVersion : geometryLayoutMinorVersion;
     if (majorVersion != 1 || minorVersion > latestMinor || get<std::uint32_t>(in) != 0) {
         throw std::runtime_error("Unsupported SmallCache file version");
     }
@@ -272,8 +241,10 @@ Reader::Reader(const std::filesystem::path& path, ContainerKind kind)
         entry.end = get<std::uint64_t>(in);
         entry.components = get<std::uint8_t>(in);
         const auto nameSize = get<std::uint16_t>(in);
-        const bool validGeometryEntry = nameSize == 0 ? entry.components == 0 || entry.components == 5
-                                                       : entry.components >= 1 && entry.components <= 4;
+        const bool validGeometryEntry = nameSize == 0
+            ? entry.components == 0 || entry.components == 5 ||
+              (minorVersion >= geometryLayoutMinorVersion && entry.components == geometryLayoutStream)
+            : entry.components >= 1 && entry.components <= 4;
         const bool validEntry = kind == ContainerKind::VDB
             ? entry.components == 1 || entry.components == 3 : validGeometryEntry;
         if (entry.begin != next || entry.end <= entry.begin || entry.end > directory ||

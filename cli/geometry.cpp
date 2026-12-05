@@ -70,10 +70,15 @@ GeoAttributeOverride parseAttributeOverride(const std::string& selector, FloatEr
 Options parseOptions(int argc, char** argv)
 {
     auto preset = GeoPreset::Lossless;
+    bool experimental = false;
     std::optional<double> positionError, attributeError;
     GeoAttributes attributes;
     for (int i = 4; i < argc;) {
         const std::string_view option = argv[i++];
+        if (option == "--experimental") {
+            experimental = true;
+            continue;
+        }
         if (i >= argc) throw std::invalid_argument("Missing value for " + std::string(option));
         const std::string value = argv[i++];
         if (option == "--preset") {
@@ -95,6 +100,7 @@ Options parseOptions(int argc, char** argv)
         }
     }
     auto settings = geoSettings(preset);
+    settings.experimental = experimental;
     if (positionError) settings.positionError = *positionError;
     if (attributeError) settings.attributeError = *attributeError;
     return {settings, std::move(attributes)};
@@ -192,9 +198,11 @@ int geoCommand(int argc, char** argv)
         saveGeo(pathFromUtf8(argv[3]), source, options.settings, options.attributes);
         return 0;
     }
-    if (command == "decode" && argc == 4) {
+    if (command == "decode" && (argc == 4 || (argc == 5 && std::string_view(argv[4]) == "--experimental"))) {
         GU_Detail restored;
-        loadGeo(pathFromUtf8(argv[2]), restored);
+        const auto path = pathFromUtf8(argv[2]);
+        if (argc == 5) loadExperimentalGeo(path, restored);
+        else loadGeo(path, restored);
         if (!restored.save(argv[3], nullptr)) throw std::runtime_error("Houdini could not save decoded geometry");
         return 0;
     }
@@ -204,8 +212,10 @@ int geoCommand(int argc, char** argv)
     }
     std::cerr << "smallcache geo encode input.bgeo.sc output.fcache [options]\n"
                  "smallcache geo decode input.fcache output.bgeo.sc\n"
+                 "smallcache geo decode input.scgeo-probe output.bgeo.sc --experimental\n"
                  "smallcache geo benchmark input.bgeo.sc results.csv [options]\n"
                  "Options: --preset lossless|fast|production|balanced|compact|preview\n"
+                 "         --experimental\n"
                  "         --position-error distance --attribute-error value --attributes 'pattern'\n"
                  "         --keep-attribute [owner:]pattern\n"
                  "         --attribute-absolute [owner:]pattern value\n"

@@ -21,5 +21,6 @@ struct GeoAttributes {
 void saveGeo(const std::filesystem::path& path, const GU_Detail& detail, const GeoSettings& settings,
              const GeoAttributes& attributes, const Check& check = {});
 void loadGeo(const std::filesystem::path& path, GU_Detail& detail, const Check& check = {});
+void loadExperimentalGeo(const std::filesystem::path& path, GU_Detail& detail, const Check& check = {});
 
 } // namespace smallcache

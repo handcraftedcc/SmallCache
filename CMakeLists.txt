@@ -57,7 +57,7 @@ set_target_properties(fastvdb_openvdb PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_executable(fvdb cli/main.cpp)
 target_link_libraries(fvdb PRIVATE fastvdb_openvdb)
 
-add_library(smallcache_geo STATIC src/geometry.cpp)
+add_library(smallcache_geo STATIC src/geometry.cpp src/geometry_layout.cpp)
 target_link_libraries(smallcache_geo PUBLIC fastvdb_core PRIVATE ${smallcache_tbb})
 set_target_properties(smallcache_geo PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -67,8 +67,9 @@ target_compile_definitions(smallcache_cli PRIVATE SMALLCACHE_CLI)
 target_link_libraries(smallcache_cli PRIVATE fastvdb_openvdb smallcache_geo)
 
 if(SMALLCACHE_HOUDINI)
-    add_library(smallcache_houdini_geo STATIC houdini/geometry.cpp)
-    target_link_libraries(smallcache_houdini_geo PUBLIC smallcache_geo Houdini)
+    add_library(smallcache_houdini_geo STATIC houdini/geometry.cpp houdini/experimental_geometry.cpp)
+    target_link_libraries(smallcache_houdini_geo PUBLIC smallcache_geo Houdini
+        PRIVATE Houdini::Dep::blosc Houdini::Dep::tbb)
     set_target_properties(smallcache_houdini_geo PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_compile_definitions(smallcache_cli PRIVATE SMALLCACHE_HDK)
     target_link_libraries(smallcache_cli PRIVATE smallcache_houdini_geo)

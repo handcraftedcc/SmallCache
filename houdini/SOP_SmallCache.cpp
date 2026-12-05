@@ -31,6 +31,15 @@ namespace fs = std::filesystem;
 enum class Mode { Cache, Read, Write };
 enum class Family { VDB, Geo };
 
+std::u8string lowerExtension(const fs::path& path)
+{
+    auto extension = path.extension().u8string();
+    std::ranges::transform(extension, extension.begin(), [](char8_t letter) {
+        return letter >= u8'A' && letter <= u8'Z' ? char8_t(letter + (u8'a' - u8'A')) : letter;
+    });
+    return extension;
+}
+
 constexpr auto vdbFileParms = R"DS(
     parm {
         name "file" label "Cache File" type file
@@ -48,8 +57,15 @@ constexpr auto geoFileParms = R"DS(
     parm {
         name "file" label "Cache File" type file
         default { "$HIP/cache/$OS.$F4.fcache" }
-        parmtag { "filechooser_pattern" "*.fcache" }
+        parmtag { "filechooser_pattern" "*.fcache *.scgeo-probe" }
         parmtag { "filechooser_mode" "read_and_write" }
+    }
+)DS";
+
+constexpr auto experimentalGeoParm = R"DS(
+    parm {
+        name "experimentalprototype" label "Experimental Geometry" type toggle default { "0" }
+        help "Use experimental compression when saving polygon meshes and point clouds. Load from Disk also accepts earlier .scgeo-probe files."
     }
 )DS";
 
@@ -330,9 +346,14 @@ protected:
             const auto check = [&] {
                 if (interrupt.wasInterrupted()) throw std::runtime_error("SmallCache load interrupted");
             };
-            const auto path = cachePath(time);
-            if (family == Family::Geo) smallcache::loadGeo(path, *gdp, check);
-            else loadVdb(path, time, check);
+            if (family == Family::Geo) {
+                const bool experimental = evalInt("experimentalprototype", 0, time) != 0;
+                const auto path = cachePath(time, experimental);
+                if (lowerExtension(path) == u8".scgeo-probe") smallcache::loadExperimentalGeo(path, *gdp, check);
+                else smallcache::loadGeo(path, *gdp, check);
+            } else {
+                loadVdb(cachePath(time), time, check);
+            }
         } catch (const std::exception& failure) {
             gdp->clearAndDestroy();
             addError(SOP_MESSAGE, failure.what());
@@ -360,16 +381,16 @@ private:
         return value;
     }
 
-    fs::path cachePath(fpreal time)
+    fs::path cachePath(fpreal time, bool allowPrototypeImport = false)
     {
         const auto value = text("file", time);
         auto path = fs::path(std::u8string_view(reinterpret_cast<const char8_t*>(value.c_str())));
-        auto extension = path.extension().u8string();
-        std::ranges::transform(extension, extension.begin(), [](char8_t letter) {
-            return letter >= u8'A' && letter <= u8'Z' ? char8_t(letter + (u8'a' - u8'A')) : letter;
-        });
-        if (extension != (family == Family::VDB ? u8".fvdb" : u8".fcache")) {
-            throw std::runtime_error(std::string("Cache File must end in ") + cacheExtension());
+        const auto extension = lowerExtension(path);
+        if (allowPrototypeImport && extension == u8".scgeo-probe") return path;
+        const auto expected = family == Family::VDB ? u8".fvdb" : u8".fcache";
+        if (extension != expected) {
+            throw std::runtime_error(std::string("Cache File must end in ") + cacheExtension() +
+                                     (allowPrototypeImport ? " or .scgeo-probe" : ""));
         }
         return path;
     }
@@ -379,6 +400,7 @@ private:
     smallcache::GeoSettings geoCompression(fpreal time, smallcache::GeoPreset preset)
     {
         auto settings = smallcache::geoSettings(preset);
+        settings.experimental = evalInt("experimentalprototype", 0, time) != 0;
         if (preset != smallcache::GeoPreset::Lossless &&
             (preset == smallcache::GeoPreset::Custom || evalInt("overridepositionerror", 0, time))) {
             settings.positionError = evalFloat("positionerror", 0, time);
@@ -591,6 +613,7 @@ void registerNode(OP_OperatorTable* table, const char* type, const char* name, u
 {
     static const std::string ds = std::string("{ name parameters\n") +
         (mode == Mode::Cache ? loadParm : "") + (mode != Mode::Write ? reloadParm : "") +
+        (family == Family::Geo ? experimentalGeoParm : "") +
         (family == Family::VDB ? vdbFileParms : geoFileParms) +
         (mode == Mode::Read ? "" : saveParms) +
         (mode == Mode::Read ? "" : family == Family::VDB ? vdbCompressionParms : geoCompressionParms) + "}";
@@ -612,6 +635,7 @@ void registerNode(OP_OperatorTable* table, const char* type, const char* name, u
     op->setOpTabSubMenuPath(family == Family::VDB ? "SmallCache/VDB" : "SmallCache/Geo");
     op->setIconName(family == Family::VDB ? "SOP_vdb" : "SOP_filecache");
     table->addOperator(op);
+    if constexpr (mode != Mode::Cache) table->addOpHidden(type);
 }
 
 } // namespace

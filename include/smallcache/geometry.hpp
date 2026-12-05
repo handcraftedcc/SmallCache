@@ -19,6 +19,7 @@ struct GeoSettings {
     double positionError = 0;
     double attributeError = 0;
     fastvdb::SecondaryCompression compression = fastvdb::SecondaryCompression::Zstandard;
+    bool experimental = false;
 };
 
 GeoSettings geoSettings(GeoPreset preset);
@@ -50,13 +51,31 @@ using NativeSink = std::function<void(std::span<const std::uint8_t>)>;
 using AttributeSink = std::function<FloatSink(const FloatAttribute&)>;
 using VertexOrderSink = std::function<void(std::span<const std::uint64_t>)>;
 
+struct GeoLayout {
+    std::vector<std::uint32_t> cornerPoints;
+    std::uint32_t polygonWidth = 1;
+    // Positions returned by the reader are always in original point order.
+    std::vector<std::int32_t> positions;
+    double positionStep = 0;
+    std::vector<std::uint32_t> spatialOrder;
+    std::vector<std::int32_t> pointUV;
+    std::vector<std::uint32_t> seamCorners;
+    std::vector<std::int32_t> seamUV;
+    std::uint32_t uvWidth = 0;
+    double uvStep = 0;
+
+    bool empty() const { return cornerPoints.empty() && positions.empty() && pointUV.empty(); }
+};
+
+using GeoLayoutSink = std::function<void(const GeoLayout&)>;
+
 void writeGeometry(const std::filesystem::path& path, const GeoSettings& settings,
                    std::span<const FloatSource> attributes, const NativeSource& native,
                    std::span<const std::uint64_t> vertexOrder = {},
-                   const Check& check = {});
+                   const Check& check = {}, const GeoLayout& layout = {});
 void readGeometry(const std::filesystem::path& path, const NativeSink& native,
                   const AttributeSink& attribute, const VertexOrderSink& vertexOrder = {},
-                  const Check& check = {});
+                  const Check& check = {}, const GeoLayoutSink& layout = {});
 
 struct GeoStreamInfo {
     std::string name;
