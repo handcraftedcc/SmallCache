@@ -1,26 +1,53 @@
-# FastVDB
+# SmallCache
 
-FastVDB is a CPU cache for Houdini VDB volumes. It stores each frame in its own `.fvdb` file, so the timeline can read frames in any order. The cache supports float32 scalar and vector grids, including fields with negative values or values outside 0–1.
+SmallCache is a CPU cache for Houdini geometry and VDB volumes. Each frame has its own file, so you can scrub or load frames in any order.
 
 ## Houdini workflow
 
-Find the nodes under **Volume ▸ FastVDB** in the SOP Tab menu.
+Open the SOP Tab menu and choose **SmallCache ▸ VDB** or **SmallCache ▸ Geo**.
 
-- **FastVDB File Cache** passes through the input until **Load from Disk** is enabled. Pick **Single Frame** to save the current frame or **Frame Range** to save an inclusive interval with a custom increment. Use a frame token such as `$F4` in the range file path. A successful save switches the node to disk mode when it cached the current frame.
-- **FastVDB Write** offers the same save controls with a pass-through geometry output.
-- **FastVDB Read** loads a cache or a `$F4` sequence without an upstream input. **Reload Cache** forces a fresh disk read.
+| Node | Use |
+| --- | --- |
+| **SmallCache VDB** / **SmallCache Geo** | Pass through the input, write a cache, and switch to **Load from Disk** for playback. |
+| **SmallCache VDB Encode** / **SmallCache Geo Encode** | Write the input to disk and keep the pass-through output. |
+| **SmallCache VDB Decode** / **SmallCache Geo Decode** | Load a cache or frame sequence without an input. **Reload Cache** rereads the file. |
 
-**Save in Background** cooks a snapshot of the current scene in a separate Houdini process. Progress is shown on the node. **Cancel** stops after the current frame, and **Resume** continues that snapshot in the same Houdini session while retaining completed files. Resume cooks the upstream simulation as it walks completed frames so dependent simulation state can be rebuilt.
+Pick **Single Frame** for the current frame or **Frame Range** for an inclusive range with a custom increment. Use a frame token such as `$F4` in the file path for a range. The combined cache node switches to disk playback after a successful save if it wrote the current frame.
 
-Use **Grid Pattern** to select fields with Houdini wildcards. Compression presets control the per-component error budget. **Custom** exposes adaptive error tolerances or fixed 4-, 8-, and 16-bit precision. **Per-Grid Overrides** applies the first matching precision rule for a field. **Lossless** stores active values exactly, and float level sets use that mode automatically. Grid metadata, transforms, active masks, tiles, backgrounds, and inactive values are preserved. The SOPs also round-trip primitive attributes that Houdini can map to VDB grid metadata.
+**Save in Background** cooks a snapshot of the scene in a separate Houdini process. **Cancel** stops between frames, and **Resume** continues the snapshot while retaining completed files. Resume cooks through completed frames so dependent simulations can rebuild their state.
 
-**Codec** selects Quantization, ZFP Fixed Rate, ZFP Fixed Accuracy, or Haar Wavelet. Quantization remains the default. ZFP takes a rate per voxel or an absolute error in field units. Haar uses the preset's absolute and relative tolerances and checks the reconstructed active values before keeping a wavelet block. A fixed-precision per-grid override uses quantization for that grid, or raw values for Lossless.
+### SmallCache Geo
 
-**Secondary Compression** defaults to **LZ4**. Choose **Zstandard** for smaller files with the same decoded values and topology, or **None** to store the chunks directly. This setting works with every value codec and with both frame modes. Zstandard caches require a reader that supports FastVDB 1.2.
+Use `.fcache` for point clouds, polygon meshes such as fluid surfaces, and polygonal curves. Geometry topology and ordering, attribute definitions, groups, and data outside the numeric codec are stored using Houdini's native geometry serialization. Geometry with other primitive types, including packed geometry, uses Houdini's native serialization for the whole frame.
+
+**Lossless** is the default. Choose a lossy preset to quantize Float32 point positions within a maximum Euclidean error in Houdini units. Enable **Set Position Error** to change the preset's limit. A limit of zero keeps positions exact. **Custom** also exposes the default attribute error and secondary compression.
+
+**Quantize Attributes** applies the preset's default absolute error to additional Float32 tuples that match a Houdini wildcard pattern. **Attribute Overrides** lets you target point, vertex, primitive, or detail attributes by pattern and select **Lossless**, **Absolute Error**, or **Relative Error**. The first matching override wins, followed by the general pattern. Relative error is a percentage of each original component's magnitude. A 1% limit allows an error of 0.2 on a value of −20 and keeps zero exact.
+
+Point `P` uses the position setting. Integer IDs, the attribute named `id`, Float64 values, strings, and arrays stay exact in all presets. The encoder verifies the decoded values against the selected limits and uses exact storage for blocks that need it. The cache records vertex numbering when it differs from primitive traversal order.
+
+| Preset | Max position error | Max matched attribute component error | Secondary compression |
+| --- | ---: | ---: | --- |
+| Lossless | 0 | 0 | Zstandard |
+| Fast | 0.001 | 0.001 | LZ4 |
+| Production | 0.0001 | 0.0001 | LZ4 |
+| Balanced | 0.001 | 0.001 | Zstandard |
+| Compact | 0.005 | 0.005 | Zstandard |
+| Preview | 0.025 | 0.025 | LZ4 |
+
+The [Geo format specification](docs/geo_format_spec.md) describes the first container version. Cache sizes and speed depend on the geometry and the allowed error. Use the benchmark command below to compare a frame with native `.bgeo.sc`.
+
+### SmallCache VDB
+
+Use `.fvdb` for float32 scalar and vector VDB grids. **Grid Pattern** filters fields with Houdini wildcards. Compression presets control the per-component error budget. **Custom** exposes adaptive error tolerances or fixed 4-, 8-, and 16-bit precision. **Per-Grid Overrides** applies the first matching precision rule. **Lossless** stores active values exactly, and float level sets use that mode automatically. Grid metadata, transforms, active masks, tiles, backgrounds and inactive values are preserved, along with primitive attributes Houdini can map to VDB grid metadata.
+
+**Codec** selects Quantization, ZFP Fixed Rate, ZFP Fixed Accuracy, or Haar Wavelet. ZFP takes a rate per voxel or an absolute error in field units. Haar checks the preset's absolute and relative tolerances against the reconstructed active values. A fixed-precision per-grid override uses quantization for that grid, or raw values for Lossless.
+
+**Secondary Compression** defaults to **LZ4**. Choose **Zstandard** for smaller files with the same decoded values and topology, or **None** to store the chunks directly. Zstandard requires a reader that supports [the VDB 1.2 format](docs/format_spec.md).
 
 ## Build and launch on Windows
 
-Use CMake, the MSVC v143 x64 toolset, and the HDK from the Houdini build where you intend to load the plugin. The first build was verified with Houdini 22.0.508.
+Use CMake, MSVC v143 x64, and the HDK for the Houdini build where you intend to load the plugin. SmallCache was built with Houdini 22.0.508.
 
 ```powershell
 $hfs = 'C:/Program Files/Side Effects Software/Houdini 22.0.508'
@@ -32,11 +59,11 @@ $env:HOUDINI_PACKAGE_DIR = $repo
 & "$hfs/bin/houdinifx.exe"
 ```
 
-The build places the plugin in `dso/FastVDB.dll`. Launch Houdini with the package directory above so it discovers the repository's `FastVDB.json`. For a persistent installation, copy the JSON into your versioned Houdini `packages` directory and set `FASTVDB` in that copy to the absolute repository path.
+The build creates `dso/SmallCache.dll`. The package directory lets Houdini discover `SmallCache.json`. For a persistent installation, copy the JSON into your versioned Houdini `packages` directory and set `SMALLCACHE` in that copy to the absolute repository path.
 
-The build fetches and statically links [LLNL ZFP 1.0.1](https://github.com/LLNL/zfp/releases/tag/1.0.1). For an offline build, configure with `-DFETCHCONTENT_SOURCE_DIR_FASTVDB_ZFP=<path-to-extracted-zfp-1.0.1>`. The Houdini build uses Houdini's bundled OpenVDB, oneTBB and C-Blosc, including its Zstandard support. FastVDB's codecs run on the CPU and require no CUDA toolkit or GPU runtime.
+When upgrading an existing FastVDB installation, remove its package file and move the old FastVDB DSO out of Houdini's search path. SmallCache recognizes the original SOP type names in saved scenes and reads existing `.fvdb` files. The `fvdb` command also remains available.
 
-For a standalone build, configure with `-DFASTVDB_HOUDINI=OFF` and provide OpenVDB, oneTBB and C-Blosc with LZ4. Enable Zstandard in C-Blosc to read or write Zstandard caches.
+The build fetches and statically links [LLNL ZFP 1.0.1](https://github.com/LLNL/zfp/releases/tag/1.0.1). For an offline build, configure with `-DFETCHCONTENT_SOURCE_DIR_FASTVDB_ZFP=<path-to-extracted-zfp-1.0.1>`. The Houdini build uses bundled OpenVDB, oneTBB and C-Blosc with LZ4 and Zstandard. For a standalone build configure with `-DSMALLCACHE_HOUDINI=OFF` and provide these dependencies. Geo container inspection works in the standalone build. Geo encode, decode, and benchmarking use the Houdini adapter.
 
 ## Command line and verification
 
@@ -44,21 +71,23 @@ For a standalone build, configure with `-DFASTVDB_HOUDINI=OFF` and provide OpenV
 $env:PATH = "$hfs/bin;$env:PATH"
 ctest --test-dir build -C Release --output-on-failure
 
-build/Release/fvdb.exe encode input.vdb output.fvdb --bits 8
-build/Release/fvdb.exe encode input.vdb zfp.fvdb --codec zfp --rate 4
-build/Release/fvdb.exe encode input.vdb compact.fvdb --codec zfp --rate 1 --secondary zstd
-build/Release/fvdb.exe encode input.vdb zfp-accuracy.fvdb --codec zfp --accuracy 0.01
-build/Release/fvdb.exe encode input.vdb haar.fvdb --codec wavelet --rel 0.003
-build/Release/fvdb.exe info output.fvdb
-build/Release/fvdb.exe decode output.fvdb restored.vdb --grid density
-build/Release/fvdb.exe benchmark input.vdb results.csv
-build/Release/fvdb.exe profile output.fvdb 7
+build/Release/smallcache.exe geo encode input.bgeo.sc output.fcache --preset balanced --attributes 'v'
+build/Release/smallcache.exe geo encode input.bgeo.sc output.fcache --preset compact --position-error 0 --attribute-relative point:v 1 --keep-attribute vertex:uv
+build/Release/smallcache.exe geo info output.fcache
+build/Release/smallcache.exe geo decode output.fcache restored.bgeo.sc
+build/Release/smallcache.exe geo benchmark input.bgeo.sc results.csv --preset balanced
 
+build/Release/smallcache.exe vdb encode input.vdb output.fvdb --bits 8
+build/Release/smallcache.exe vdb encode input.vdb compact.fvdb --codec zfp --rate 1 --secondary zstd
+build/Release/smallcache.exe vdb decode output.fvdb restored.vdb --grid density
+build/Release/smallcache.exe vdb info output.fvdb
+build/Release/smallcache.exe vdb benchmark input.vdb vdb-results.csv
+build/Release/smallcache.exe vdb profile output.fvdb 7
+
+& "$hfs/bin/hython.exe" tests/houdini_geometry.py build/geo-check --background
 & "$hfs/bin/hython.exe" tests/houdini_roundtrip.py samples/TestVolume/v1 build/preview
 ```
 
-The benchmark writes complete file sizes, end-to-end warm save/load times and active-value error metrics for native float32 VDB, native half-float VDB and FastVDB at the requested quality. The read profiler reports elapsed time and stage timings. Disk reads overlap leaf decoding, and worker timings sum across threads.
+The Geo benchmark measures file size and end-to-end save/load time for one input frame. Geo Decode SOP restores interleaved vertex numbering inside Houdini. The CLI's export to BGEO follows Houdini's native vertex numbering when the BGEO is reopened. The VDB benchmark also measures active-value error against native float32 and half-float VDB. The VDB read profiler reports elapsed time and stage timings across worker threads.
 
-The Houdini test saves a demo scene and a JSON report. Add `--full-sequence` to verify every sample frame and write per-frame timings. Run `tests/houdini_sequence_preview.py` with that demo scene and an output directory to render paired opacity and velocity-shutter previews using Houdini VEX, NumPy, and Pillow. Add `--preview-frame 48` to the round-trip test for a single density slice comparison with Matplotlib.
-
-Run `tests/houdini_transform_codecs.py` with the sample directory and an output directory to test all codec choices in Houdini. See the [format specification](docs/format_spec.md) for the version 1 layout.
+The VDB Houdini test saves a demo scene and JSON report. Add `--full-sequence` to report per-frame timings or `--preview-frame 48` to render a density slice comparison. The tests in `tests/houdini_transform_codecs.py` and `tests/houdini_background.py` verify VDB codec selection and background save/resume.

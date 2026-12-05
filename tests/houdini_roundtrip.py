@@ -1,4 +1,4 @@
-"""Run with Houdini 22 hython after building the FastVDB DSO."""
+"""Run with Houdini 22 hython after building the SmallCache VDB DSO."""
 
 import argparse
 import csv
@@ -96,7 +96,7 @@ def save_density_preview(original, decoded, frame, output):
 
     fig, axes = plt.subplots(1, 3, figsize=(12, 4.6), layout="constrained")
     fig.suptitle(f"TestVolume · Frame {frame:04d} · Density slice at Z = {z}", weight="semibold")
-    for axis, header, values in zip(axes[:2], ("Source VDB", "FastVDB · Balanced"), (original_slice, cached_slice)):
+    for axis, header, values in zip(axes[:2], ("Source VDB", "SmallCache VDB · Balanced"), (original_slice, cached_slice)):
         density_map = axis.imshow(values, origin="lower", cmap="gray", vmin=0, vmax=scale)
         axis.set_title(header)
     error_map = axes[2].imshow(delta, origin="lower", cmap="magma", vmin=0, vmax=max(delta.max(), 1e-8))
@@ -134,7 +134,7 @@ def main():
     source = obj.createNode("file", "sample_vdb")
     relative = Path(os.path.relpath(sample_dir, output)).as_posix()
     source.parm("file").set(f"$HIP/{relative}/TestVolume_v1.$F4.vdb")
-    cache = obj.createNode("fastvdb_filecache", "sequence_cache")
+    cache = obj.createNode("smallcache_vdb", "sequence_cache")
     cache.setInput(0, source)
     cache.parm("file").set("$HIP/houdini-cache/sequence.$F4.fvdb")
     verify(cache.parm("frame_mode").menuLabels() == ("Single Frame", "Frame Range"), "Frame modes missing")
@@ -143,7 +143,7 @@ def main():
     verify(not cache.parm("loadfromdisk").eval(), "Cache should initially pass input through")
     compare(geometry(source), geometry(cache))
 
-    writer = obj.createNode("fastvdb_write", "single_frame")
+    writer = obj.createNode("smallcache_vdb_encode", "single_frame")
     writer.setInput(0, source)
     writer.parm("file").set("$HIP/houdini-cache/single.$F4.fvdb")
     writer.parm("overrides").set(1)
@@ -151,7 +151,7 @@ def main():
     writer.parm("fieldprecision1").set(3)
     hou.setFrame(2)
     single_time = press_save(writer, "Saved 1 frame")
-    read = obj.createNode("fastvdb_read", "read_cache")
+    read = obj.createNode("smallcache_vdb_decode", "read_cache")
     read.parm("file").set("$HIP/houdini-cache/single.0002.fvdb")
     single_counts = compare(geometry(source), geometry(read))
     read.parm("gridpattern").set("vel")
@@ -194,12 +194,12 @@ def main():
     if args.preview_frame is not None:
         frame = args.preview_frame
         verify(1 <= frame <= last, "Preview frame is outside the input sequence")
-        late_writer = obj.createNode("fastvdb_write", "preview_writer")
+        late_writer = obj.createNode("smallcache_vdb_encode", "preview_writer")
         late_writer.setInput(0, source)
         late_writer.parm("file").set("$HIP/houdini-cache/preview.$F4.fvdb")
         hou.setFrame(frame)
         press_save(late_writer, "Saved 1 frame")
-        late_reader = obj.createNode("fastvdb_read", "preview_frame")
+        late_reader = obj.createNode("smallcache_vdb_decode", "preview_frame")
         late_reader.parm("file").set(f"$HIP/houdini-cache/preview.{frame:04d}.fvdb")
         original = geometry(source)
         decoded = geometry(late_reader)

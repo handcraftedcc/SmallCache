@@ -225,7 +225,7 @@ void writeGrid(Writer& writer, const Grid& grid, const std::string& name, const 
     using Leaf = typename Grid::TreeType::LeafNodeType;
     const auto& tree = grid.tree();
     const auto background = tree.background();
-    writer.beginGrid(name, components<Value>);
+    writer.beginStream(name, components<Value>);
     std::ostringstream metadata(std::ios::binary);
     metadata.exceptions(std::ios::badbit | std::ios::failbit);
     grid.writeMeta(metadata);
@@ -278,12 +278,12 @@ void writeGrid(Writer& writer, const Grid& grid, const std::string& name, const 
 }
 
 template<class Grid>
-typename Grid::Ptr readGrid(Reader& reader, const GridEntry& entry, const WorkCheck& check,
+typename Grid::Ptr readGrid(Reader& reader, const StreamEntry& entry, const WorkCheck& check,
                             ReadProfile* profile)
 {
     using Value = typename Grid::ValueType;
     using Leaf = typename Grid::TreeType::LeafNodeType;
-    reader.beginGrid(entry);
+    reader.beginStream(entry);
     auto metaChunk = reader.read(profile);
     if (metaChunk.kind != ChunkKind::Metadata || metaChunk.count != 1) {
         throw std::runtime_error("Missing FastVDB grid metadata");
@@ -450,7 +450,7 @@ openvdb::GridPtrVec readVDB(const std::filesystem::path& path, const GridFilter&
 {
     Reader reader(path);
     openvdb::GridPtrVec grids;
-    for (const auto& entry : reader.grids()) {
+    for (const auto& entry : reader.streams()) {
         if (filter && !filter(entry.name)) continue;
         if (check) check();
         if (entry.components == 1) grids.push_back(readGrid<openvdb::FloatGrid>(reader, entry, check, profile));
@@ -463,7 +463,7 @@ std::vector<GridInfo> info(const std::filesystem::path& path)
 {
     const Reader reader(path);
     std::vector<GridInfo> grids;
-    for (const auto& entry : reader.grids()) {
+    for (const auto& entry : reader.streams()) {
         grids.push_back({entry.name, entry.components, entry.end - entry.begin});
     }
     return grids;

@@ -1,4 +1,4 @@
-"""Run a snapshot of a FastVDB write node in a Houdini background process."""
+"""Run a snapshot of a SmallCache write node in a Houdini background process."""
 
 from dataclasses import dataclass
 import json
@@ -17,6 +17,7 @@ class Job:
     directory: Path
     process: subprocess.Popen
     node: hou.OpNode
+    completion_seen: bool = False
 
 
 _jobs = {}
@@ -33,7 +34,14 @@ def _set_ui(node, message, active=False, resumable=False):
 
 
 def _read(path):
-    return json.loads(path.read_text(encoding="utf-8"))
+    for attempt in range(6):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except PermissionError:
+            # Windows can briefly deny access while the worker replaces the progress file.
+            if attempt == 5:
+                raise
+            time.sleep(0.025)
 
 
 def _write(path, state):
@@ -59,23 +67,24 @@ def _frame_path(node, frame):
 
 def _plan(node):
     if not node.inputs() or node.inputs()[0] is None:
-        raise ValueError("Connect a VDB source before saving")
+        raise ValueError("Connect a source before saving")
+    extension = ".fcache" if node.type().name().startswith("smallcache_geo") else ".fvdb"
     if node.parm("frame_mode").eval() == 0:
         frames = (hou.frame(),)
     else:
         first, end, step = node.parmTuple("frames").eval()
-        if first > end or step <= 0:
+        if first > end or step <= 0 or first < -1000000000 or end > 1000000000:
             raise ValueError("Frame Range requires Start ≤ End and a positive Increment")
         frames = range(first, end + 1, step)
     outputs = []
     unique = set()
     for frame in frames:
         path = _frame_path(node, frame)
-        if path.suffix.lower() != ".fvdb":
-            raise ValueError("Cache File must end in .fvdb")
+        if path.suffix.lower() != extension:
+            raise ValueError(f"Cache File must end in {extension}")
         key = os.path.normcase(str(path))
         if key in unique:
-            raise ValueError("Frame Range requires a unique Cache File per frame, such as $OS.$F4.fvdb")
+            raise ValueError(f"Frame Range requires a unique Cache File per frame, such as $OS.$F4{extension}")
         unique.add(key)
         outputs.append((frame, str(path)))
     return outputs
@@ -122,7 +131,7 @@ def start(node):
         outputs = _plan(node)
         _check_conflicts(outputs)
         original = Path(hou.hipFile.path()).resolve()
-        directory = Path(tempfile.mkdtemp(prefix="fastvdb-job-"))
+        directory = Path(tempfile.mkdtemp(prefix="smallcache-job-"))
         snapshot = directory / ("scene" + original.suffix)
         # mwrite -n keeps the name and saved state of the open scene.
         quoted = snapshot.as_posix()
@@ -179,6 +188,17 @@ def refresh(node):
         _set_ui(node, f"{message} · {suffix}", active=True)
     elif phase == "complete":
         _set_ui(node, f"Saved {suffix}")
+        if not job.completion_seen:
+            job.completion_seen = True
+            load = node.parm("loadfromdisk")
+            if load is not None:
+                frame = hou.frame()
+                path = _frame_path(node, frame)
+                outputs = _read(job.directory / "job.json")["outputs"]
+                if any(abs(frame - saved_frame) < 1e-8 and path == Path(saved_path)
+                       for saved_frame, saved_path in outputs):
+                    load.set(1)
+                    node.parm("reload").pressButton()
     elif phase == "cancelled":
         _set_ui(node, f"Stopped · {suffix}", resumable=True)
     else:
@@ -231,7 +251,7 @@ def _worker(directory):
         hou.hipFile.setName(config["original_scene"])
         node = hou.node(config["node"])
         if node is None:
-            raise RuntimeError("The FastVDB node is missing from the saved scene")
+            raise RuntimeError("The SmallCache node is missing from the saved scene")
         node.parm("background_active").set(0)
         node.parm("background_frameonly").set(1)
         for frame, expected in config["outputs"]:

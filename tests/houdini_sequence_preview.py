@@ -57,7 +57,7 @@ def paint_frame(path, frame, original, compressed):
     title = ImageFont.load_default(size=19)
     label = ImageFont.load_default(size=15)
     draw.text((12, 10), f"TestVolume  /  Frame {frame:04d}", font=title, fill="#eeeff2")
-    for index, heading in enumerate(("Native VDB", "FastVDB Balanced", f"Absolute error x {ERROR_GAIN}")):
+    for index, heading in enumerate(("Native VDB", "SmallCache VDB Balanced", f"Absolute error x {ERROR_GAIN}")):
         draw.text((12 + index * (size + 12), 40), heading, font=label, fill="#dee3e9")
     for row, (a, b) in enumerate(zip(original, compressed)):
         top = 68 + row * (size + 12)

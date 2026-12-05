@@ -17,7 +17,10 @@
 namespace fastvdb {
 namespace {
 
-constexpr std::uint32_t magic = 0x42445646; // FVDB
+constexpr std::uint32_t magic(ContainerKind kind)
+{
+    return kind == ContainerKind::VDB ? 0x42445646 : 0x45474353; // FVDB / SCGE
+}
 constexpr std::size_t headerSize = 32;
 constexpr std::size_t chunkHeaderSize = 20;
 constexpr std::uint32_t chunkLimit = 16 * 1024 * 1024;
@@ -67,7 +70,7 @@ Bytes readBytes(std::istream& stream, std::size_t count)
 {
     Bytes data(count);
     stream.read(reinterpret_cast<char*>(data.data()), std::streamsize(count));
-    if (!stream) throw std::runtime_error("Truncated FastVDB file");
+    if (!stream) throw std::runtime_error("Truncated SmallCache file");
     return data;
 }
 
@@ -142,15 +145,15 @@ Bytes unpack(Chunk chunk, ReadProfile::Duration* checksumTime, ReadProfile::Dura
     return data;
 }
 
-Writer::Writer(const std::filesystem::path& path, std::uint16_t minorVersion)
-    : destination(path), minorVersion(minorVersion)
+Writer::Writer(const std::filesystem::path& path, std::uint16_t minorVersion, ContainerKind kind)
+    : destination(path), minorVersion(minorVersion), kind(kind)
 {
     const auto parent = destination.parent_path();
     if (!parent.empty()) std::filesystem::create_directories(parent);
     std::mt19937_64 random(std::random_device{}());
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
     do {
-        scratch = parent / (".fastvdb-" + std::to_string(stamp) + "-" + std::to_string(random()));
+        scratch = parent / (".smallcache-" + std::to_string(stamp) + "-" + std::to_string(random()));
     } while (!std::filesystem::create_directory(scratch));
     temporary = scratch / "frame";
     try {
@@ -172,10 +175,10 @@ Writer::~Writer()
     cleanup(temporary, scratch);
 }
 
-void Writer::beginGrid(std::string name, std::uint8_t components)
+void Writer::beginStream(std::string name, std::uint8_t components)
 {
     if (name.size() > nameLimit || entries.size() >= gridLimit) {
-        throw std::runtime_error("FastVDB grid directory exceeds format limits");
+        throw std::runtime_error("SmallCache directory exceeds format limits");
     }
     const auto offset = static_cast<std::uint64_t>(stream.tellp());
     if (!entries.empty()) entries.back().end = offset;
@@ -198,6 +201,7 @@ void Writer::write(const Chunk& chunk)
 
 void Writer::finish()
 {
+    if (entries.empty()) throw std::runtime_error("Cannot write an empty SmallCache directory");
     const auto directory = static_cast<std::uint64_t>(stream.tellp());
     entries.back().end = directory;
     for (const auto& entry : entries) {
@@ -211,7 +215,7 @@ void Writer::finish()
     }
     const auto size = static_cast<std::uint64_t>(stream.tellp());
     Bytes header;
-    put(header, magic);
+    put(header, magic(kind));
     put(header, std::uint16_t{1});
     put(header, minorVersion);
     put(header, std::uint32_t{0});
@@ -225,47 +229,56 @@ void Writer::finish()
     if (!MoveFileExW(temporary.c_str(), destination.c_str(),
                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
-                                "Could not replace FastVDB cache");
+                                "Could not replace SmallCache file");
     }
 #else
     std::filesystem::rename(temporary, destination);
 #endif
 }
 
-Reader::Reader(const std::filesystem::path& path) : stream(path, std::ios::binary)
+Reader::Reader(const std::filesystem::path& path, ContainerKind kind)
+    : stream(path, std::ios::binary), kind(kind)
 {
-    if (!stream) throw std::runtime_error("Could not open FastVDB cache: " + path.string());
+    if (!stream) throw std::runtime_error("Could not open SmallCache file: " + path.string());
     stream.seekg(0, std::ios::end);
     const auto actualSize = static_cast<std::uint64_t>(stream.tellg());
     stream.seekg(0);
     const auto header = readBytes(stream, headerSize);
     std::span<const std::uint8_t> in(header);
-    if (get<std::uint32_t>(in) != magic) throw std::runtime_error("Not a FastVDB file");
+    if (get<std::uint32_t>(in) != magic(kind)) {
+        throw std::runtime_error(kind == ContainerKind::VDB ? "Not a SmallCache VDB file"
+                                                           : "Not a SmallCache Geo file");
+    }
     const auto majorVersion = get<std::uint16_t>(in);
     minorVersion = get<std::uint16_t>(in);
-    if (majorVersion != 1 || minorVersion > zstandardMinorVersion || get<std::uint32_t>(in) != 0) {
-        throw std::runtime_error("Unsupported FastVDB file version");
+    const auto latestMinor = kind == ContainerKind::VDB ? zstandardMinorVersion : 0;
+    if (majorVersion != 1 || minorVersion > latestMinor || get<std::uint32_t>(in) != 0) {
+        throw std::runtime_error("Unsupported SmallCache file version");
     }
     const auto count = get<std::uint32_t>(in);
     const auto directory = get<std::uint64_t>(in);
     const auto size = get<std::uint64_t>(in);
     if (size != actualSize || directory < headerSize || directory > size ||
         count == 0 || count > gridLimit || count > (size - directory) / 19) {
-        throw std::runtime_error("Invalid FastVDB directory");
+        throw std::runtime_error("Invalid SmallCache directory");
     }
     stream.seekg(static_cast<std::streamoff>(directory));
     std::uint64_t next = headerSize;
     for (unsigned i = 0; i < count; ++i) {
         const auto record = readBytes(stream, 19);
         in = record;
-        GridEntry entry;
+        StreamEntry entry;
         entry.begin = get<std::uint64_t>(in);
         entry.end = get<std::uint64_t>(in);
         entry.components = get<std::uint8_t>(in);
         const auto nameSize = get<std::uint16_t>(in);
+        const bool validGeometryEntry = nameSize == 0 ? entry.components == 0 || entry.components == 5
+                                                       : entry.components >= 1 && entry.components <= 4;
+        const bool validEntry = kind == ContainerKind::VDB
+            ? entry.components == 1 || entry.components == 3 : validGeometryEntry;
         if (entry.begin != next || entry.end <= entry.begin || entry.end > directory ||
-            (entry.components != 1 && entry.components != 3) || nameSize > nameLimit) {
-            throw std::runtime_error("Invalid FastVDB grid entry");
+            !validEntry || nameSize > nameLimit || nameSize > size - static_cast<std::uint64_t>(stream.tellg())) {
+            throw std::runtime_error("Invalid SmallCache directory entry");
         }
         next = entry.end;
         const auto name = readBytes(stream, nameSize);
@@ -273,11 +286,11 @@ Reader::Reader(const std::filesystem::path& path) : stream(path, std::ios::binar
         entries.push_back(std::move(entry));
     }
     if (next != directory || static_cast<std::uint64_t>(stream.tellg()) != size) {
-        throw std::runtime_error("Invalid FastVDB directory length");
+        throw std::runtime_error("Invalid SmallCache directory length");
     }
 }
 
-void Reader::beginGrid(const GridEntry& entry)
+void Reader::beginStream(const StreamEntry& entry)
 {
     stream.seekg(static_cast<std::streamoff>(entry.begin));
     remaining = entry.end - entry.begin;
@@ -301,7 +314,8 @@ Chunk Reader::read(ReadProfile* profile)
     const auto bytes = get<std::uint32_t>(in);
     const auto crc = get<std::uint32_t>(in);
     const bool compressed = chunk.codec == SecondaryCompression::LZ4 ||
-        (chunk.codec == SecondaryCompression::Zstandard && minorVersion >= zstandardMinorVersion);
+        (chunk.codec == SecondaryCompression::Zstandard &&
+         (kind == ContainerKind::Geometry || minorVersion >= zstandardMinorVersion));
     if (flags || !chunk.count || !chunk.rawSize || chunk.rawSize > chunkLimit ||
         !bytes || bytes > remaining - chunkHeaderSize ||
         (chunk.codec == SecondaryCompression::None ? bytes != chunk.rawSize

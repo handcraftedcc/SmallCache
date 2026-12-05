@@ -6,14 +6,14 @@ import time
 
 import hou
 
-import fastvdb_jobs
+import smallcache_jobs
 from houdini_roundtrip import compare, geometry, set_range, verify
 
 
 def wait_for(node, condition, seconds=90):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        state = fastvdb_jobs.refresh(node)
+        state = smallcache_jobs.refresh(node)
         if state and condition(state):
             return state
         if state and state["phase"] == "failed":
@@ -31,7 +31,7 @@ def main():
     hou.hipFile.load(source_scene)
     obj = hou.node("/obj/fastvdb_demo")
     source = obj.node("sample_vdb")
-    node = obj.createNode("fastvdb_filecache", "background_test")
+    node = obj.createNode("smallcache_vdb", "background_test")
     node.setInput(0, source)
     node.parm("codec").set(args.codec)
     if args.codec == 2:
@@ -55,7 +55,7 @@ def main():
     verify(len(state["completed"]) == 14, "Resume did not finish the requested range")
     verify(all(state["completed"][frame] == signature for frame, signature in completed.items()),
            "Resume overwrote a completed frame")
-    reader = obj.createNode("fastvdb_read", "background_read")
+    reader = obj.createNode("smallcache_vdb_decode", "background_read")
     reader.parm("file").set("$HIP/background-check/test.$F4.fvdb")
     hou.setFrame(48)
     compare(geometry(source), geometry(reader))

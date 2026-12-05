@@ -9,6 +9,13 @@
 #include <iostream>
 #include <random>
 
+#ifdef SMALLCACHE_CLI
+#include "geometry.hpp"
+#endif
+#ifdef SMALLCACHE_HDK
+#include <UT/UT_Main.h>
+#endif
+
 namespace {
 
 using namespace fastvdb;
@@ -238,9 +245,27 @@ void profileReads(const fs::path& input, int repeats)
 
 } // namespace
 
+#ifdef SMALLCACHE_HDK
+static int run(int argc, char** argv)
+#else
 int main(int argc, char** argv)
+#endif
 {
     try {
+#ifdef SMALLCACHE_CLI
+        const std::string_view family = argc > 1 ? argv[1] : "";
+        if (family == "geo") return geoCommand(argc - 1, argv + 1);
+        if (family == "vdb") {
+            --argc;
+            ++argv;
+        } else {
+            std::cerr << "smallcache vdb --help\nsmallcache geo --help\n";
+            return family == "--help" ? 0 : 2;
+        }
+        constexpr auto tool = "smallcache vdb";
+#else
+        constexpr auto tool = "fvdb";
+#endif
         openvdb::initialize();
         const std::string_view command = argc > 1 ? argv[1] : "";
         if (command == "info" && argc == 3) {
@@ -260,11 +285,11 @@ int main(int argc, char** argv)
         } else if (command == "profile" && (argc == 3 || argc == 4)) {
             profileReads(argv[2], argc == 4 ? std::stoi(argv[3]) : 5);
         } else {
-            std::cerr << "fvdb encode input.vdb output.fvdb [encode options]\n"
-                         "fvdb decode input.fvdb output.vdb [--grid name]\n"
-                         "fvdb info input.fvdb\n"
-                         "fvdb benchmark input.vdb results.csv [encode options]\n"
-                         "fvdb profile input.fvdb [repeats]\n"
+            std::cerr << tool << " encode input.vdb output.fvdb [encode options]\n"
+                      << tool << " decode input.fvdb output.vdb [--grid name]\n"
+                      << tool << " info input.fvdb\n"
+                      << tool << " benchmark input.vdb results.csv [encode options]\n"
+                      << tool << " profile input.fvdb [repeats]\n"
                          "Encode options:\n"
                          "  --codec quantization [--bits adaptive|4|8|16|32] [--abs error] [--rel error]\n"
                          "  --codec zfp [--rate bits | --accuracy error]\n"
@@ -274,7 +299,12 @@ int main(int argc, char** argv)
             return command == "--help" ? 0 : 2;
         }
     } catch (const std::exception& error) {
-        std::cerr << "FastVDB: " << error.what() << '\n';
+        std::cerr << "SmallCache: " << error.what() << '\n';
         return 1;
     }
+    return 0;
 }
+
+#ifdef SMALLCACHE_HDK
+UT_MAIN(run)
+#endif

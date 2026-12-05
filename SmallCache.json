@@ -1,0 +1,9 @@
+{
+    "enable": true,
+    "env": [
+        {
+            "SMALLCACHE": "$HOUDINI_PACKAGE_PATH"
+        }
+    ],
+    "hpath": "$SMALLCACHE"
+}

@@ -20,7 +20,7 @@ template<class T> void put(Bytes& out, T value)
 
 inline std::span<const std::uint8_t> take(std::span<const std::uint8_t>& in, std::size_t size)
 {
-    if (size > in.size()) throw std::runtime_error("Truncated FastVDB record");
+    if (size > in.size()) throw std::runtime_error("Truncated SmallCache record");
     const auto result = in.first(size);
     in = in.subspan(size);
     return result;

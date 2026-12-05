@@ -1,5 +1,6 @@
 #include <UT/UT_DSOVersion.h>
 #include <fastvdb/openvdb.hpp>
+#include "geometry.hpp"
 
 #include <GA/GA_Handle.h>
 #include <GA/GA_PrimitiveTypes.h>
@@ -28,8 +29,9 @@ using fastvdb::Codec;
 using fastvdb::SecondaryCompression;
 namespace fs = std::filesystem;
 enum class Mode { Cache, Read, Write };
+enum class Family { VDB, Geo };
 
-constexpr auto fileParms = R"DS(
+constexpr auto vdbFileParms = R"DS(
     parm {
         name "file" label "Cache File" type file
         default { "$HIP/cache/$OS.$F4.fvdb" }
@@ -39,6 +41,15 @@ constexpr auto fileParms = R"DS(
     parm {
         name "gridpattern" label "Grid Pattern" type string default { "*" }
         help "Match VDB grid names using Houdini wildcard patterns."
+    }
+)DS";
+
+constexpr auto geoFileParms = R"DS(
+    parm {
+        name "file" label "Cache File" type file
+        default { "$HIP/cache/$OS.$F4.fcache" }
+        parmtag { "filechooser_pattern" "*.fcache" }
+        parmtag { "filechooser_mode" "read_and_write" }
     }
 )DS";
 
@@ -63,20 +74,20 @@ constexpr auto saveParms = R"DS(
             name "background_save" label "Save in Background" type button
             joinnext
             disablewhen "{ background_active == 1 }"
-            parmtag { "script_callback" "import fastvdb_jobs; fastvdb_jobs.start(kwargs['node'])" }
+            parmtag { "script_callback" "import smallcache_jobs; smallcache_jobs.start(kwargs['node'])" }
             parmtag { "script_callback_language" "python" }
         }
         parm {
             name "background_cancel" label "Cancel" type button
             joinnext
             disablewhen "{ background_active == 0 }"
-            parmtag { "script_callback" "import fastvdb_jobs; fastvdb_jobs.cancel(kwargs['node'])" }
+            parmtag { "script_callback" "import smallcache_jobs; smallcache_jobs.cancel(kwargs['node'])" }
             parmtag { "script_callback_language" "python" }
         }
         parm {
             name "background_resume" label "Resume" type button
             disablewhen "{ background_active == 1 } { background_resumable == 0 }"
-            parmtag { "script_callback" "import fastvdb_jobs; fastvdb_jobs.resume(kwargs['node'])" }
+            parmtag { "script_callback" "import smallcache_jobs; smallcache_jobs.resume(kwargs['node'])" }
             parmtag { "script_callback_language" "python" }
         }
         parm {
@@ -111,6 +122,9 @@ constexpr auto saveParms = R"DS(
             disablewhen "{ save == 0 } { save == 1 }"
         }
     }
+)DS";
+
+constexpr auto vdbCompressionParms = R"DS(
     group {
         name "compression" label "Compression Settings"
         parm {
@@ -168,12 +182,87 @@ constexpr auto saveParms = R"DS(
     }
 )DS";
 
+constexpr auto geoCompressionParms = R"DS(
+    group {
+        name "compression" label "Compression Settings"
+        parm {
+            name "preset" label "Compression Preset" type ordinal default { "0" }
+            menu {
+                "lossless" "Lossless"
+                "fast" "Fast"
+                "production" "Production"
+                "balanced" "Balanced"
+                "compact" "Compact"
+                "preview" "Preview"
+                "custom" "Custom"
+            }
+            help "Lossless preserves numeric values. Position limits in Houdini units are Fast and Balanced 0.001, Production 0.0001, Compact 0.005, and Preview 0.025."
+        }
+        parm {
+            name "overridepositionerror" label "Set Position Error" type toggle default { "0" }
+            hidewhen "{ preset == lossless } { preset == custom }"
+            help "Set a maximum position error for this preset. Enter zero to keep positions exact."
+        }
+        parm {
+            name "positionerror" label "Max Position Error (Houdini Units)" type float default { "0.0001" }
+            range { 0! 0.01 }
+            hidewhen "{ preset == lossless } { preset != custom overridepositionerror == 0 }"
+            help "Maximum Euclidean distance between each original and reconstructed float32 point position. Zero keeps positions exact."
+        }
+        parm {
+            name "attributepattern" label "Quantize Attributes" type string default { "" }
+            hidewhen "{ preset == lossless }"
+            help "Optional Houdini wildcard patterns for Float32 attributes. Use Attribute Overrides to give a match its own error limit or keep it exact."
+        }
+        parm {
+            name "attributeerror" label "Max Attribute Component Error" type float default { "0.0001" }
+            range { 0! 0.01 }
+            hidewhen "{ preset != custom }"
+        }
+        parm {
+            name "secondary" label "Secondary Compression" type ordinal default { "1" }
+            menu { "lz4" "LZ4" "zstd" "Zstandard" "none" "None" }
+            hidewhen "{ preset != custom }"
+        }
+        multiparm {
+            name "attributeoverrides" label "Attribute Overrides" default 0
+            hidewhen "{ preset == lossless }"
+            parm {
+                name "attributeowner#" label "Owner" type ordinal default { "0" }
+                menu { "any" "Any" "point" "Point" "vertex" "Vertex" "primitive" "Primitive" "detail" "Detail" }
+                joinnext
+            }
+            parm {
+                name "attributematch#" label "Attribute Pattern" type string default { "" }
+                help "The first matching rule wins. Use the position controls for point P. IDs always stay exact."
+            }
+            parm {
+                name "attributeencoding#" label "Accuracy" type ordinal default { "0" }
+                menu { "exact" "Lossless" "absolute" "Absolute Error" "relative" "Relative Error" }
+                joinnext
+            }
+            parm {
+                name "attributeabsolute#" label "Max Component Error" type float default { "0.001" }
+                range { 0! 0.01 }
+                hidewhen "{ attributeencoding# != absolute }"
+                help "Maximum absolute error in the attribute's units."
+            }
+            parm {
+                name "attributerelative#" label "Max Component Error (%)" type float default { "1" }
+                range { 0! 100! }
+                hidewhen "{ attributeencoding# != relative }"
+                help "Error is limited to this percentage of each original component's magnitude. Zero-valued components stay exact."
+            }
+        }
+    }
+)DS";
+
 Precision precision(exint index)
 {
     constexpr std::array modes{Precision::Adaptive, Precision::Q4, Precision::Q8,
                                Precision::Q16, Precision::Raw};
     if (index < 0 || index >= static_cast<exint>(modes.size())) {
-        throw std::runtime_error("Invalid FastVDB precision");
+        throw std::runtime_error("Invalid SmallCache VDB precision");
     }
     return modes[static_cast<std::size_t>(index)];
 }
@@ -188,20 +277,20 @@ bool matches(const std::string& name, const UT_StringHolder& pattern)
     return !pattern.isstring() || UT_StringHolder(name.c_str()).multiMatch(pattern.c_str());
 }
 
-class FastVDBSop final : public SOP_Node {
+class SmallCacheSop final : public SOP_Node {
 public:
-    FastVDBSop(OP_Network* network, const char* name, OP_Operator* op, Mode mode)
-        : SOP_Node(network, name, op), mode(mode) {}
+    SmallCacheSop(OP_Network* network, const char* name, OP_Operator* op, Family family, Mode mode)
+        : SOP_Node(network, name, op), family(family), mode(mode) {}
 
-    template<Mode mode>
+    template<Family family, Mode mode>
     static OP_Node* create(OP_Network* network, const char* name, OP_Operator* op)
     {
-        return new FastVDBSop(network, name, op, mode);
+        return new SmallCacheSop(network, name, op, family, mode);
     }
 
     static int saveButton(void* data, int, fpreal64 time, const PRM_Template*)
     {
-        auto& self = *static_cast<FastVDBSop*>(data);
+        auto& self = *static_cast<SmallCacheSop*>(data);
         std::size_t written = 0;
         std::string status;
         try {
@@ -217,7 +306,7 @@ public:
 
     static int reloadButton(void* data, int, fpreal64, const PRM_Template*)
     {
-        static_cast<FastVDBSop*>(data)->forceRecook();
+        static_cast<SmallCacheSop*>(data)->forceRecook();
         return 1;
     }
 
@@ -237,18 +326,13 @@ protected:
         }
         gdp->clearAndDestroy();
         try {
-            const auto pattern = text("gridpattern", time);
-            UT_AutoInterrupt interrupt("Loading FastVDB");
-            const auto grids = fastvdb::readVDB(cachePath(time),
-                [&](std::string_view name) { return matches(std::string(name), pattern); },
-                [&] {
-                    if (interrupt.wasInterrupted()) throw std::runtime_error("FastVDB load interrupted");
-                });
-            if (grids.empty()) throw std::runtime_error("No VDB grids matched the grid pattern");
-            for (const auto& grid : grids) {
-                auto* prim = GU_PrimVDB::buildFromGrid(*gdp, grid, nullptr, grid->getName().c_str());
-                prim->syncAttrsFromMetadata();
-            }
+            UT_AutoInterrupt interrupt("Loading SmallCache");
+            const auto check = [&] {
+                if (interrupt.wasInterrupted()) throw std::runtime_error("SmallCache load interrupted");
+            };
+            const auto path = cachePath(time);
+            if (family == Family::Geo) smallcache::loadGeo(path, *gdp, check);
+            else loadVdb(path, time, check);
         } catch (const std::exception& failure) {
             gdp->clearAndDestroy();
             addError(SOP_MESSAGE, failure.what());
@@ -257,6 +341,18 @@ protected:
     }
 
 private:
+    void loadVdb(const fs::path& path, fpreal time, const smallcache::Check& check)
+    {
+        const auto pattern = text("gridpattern", time);
+        const auto grids = fastvdb::readVDB(path,
+            [&](std::string_view name) { return matches(std::string(name), pattern); }, check);
+        if (grids.empty()) throw std::runtime_error("No VDB grids matched the grid pattern");
+        for (const auto& grid : grids) {
+            auto* prim = GU_PrimVDB::buildFromGrid(*gdp, grid, nullptr, grid->getName().c_str());
+            prim->syncAttrsFromMetadata();
+        }
+    }
+
     UT_StringHolder text(const char* parm, fpreal time)
     {
         UT_StringHolder value;
@@ -272,11 +368,62 @@ private:
         std::ranges::transform(extension, extension.begin(), [](char8_t letter) {
             return letter >= u8'A' && letter <= u8'Z' ? char8_t(letter + (u8'a' - u8'A')) : letter;
         });
-        if (extension != u8".fvdb") throw std::runtime_error("Cache File must end in .fvdb");
+        if (extension != (family == Family::VDB ? u8".fvdb" : u8".fcache")) {
+            throw std::runtime_error(std::string("Cache File must end in ") + cacheExtension());
+        }
         return path;
     }
 
-    fastvdb::EncodeSettings compression(fpreal time)
+    const char* cacheExtension() const { return family == Family::VDB ? ".fvdb" : ".fcache"; }
+
+    smallcache::GeoSettings geoCompression(fpreal time, smallcache::GeoPreset preset)
+    {
+        auto settings = smallcache::geoSettings(preset);
+        if (preset != smallcache::GeoPreset::Lossless &&
+            (preset == smallcache::GeoPreset::Custom || evalInt("overridepositionerror", 0, time))) {
+            settings.positionError = evalFloat("positionerror", 0, time);
+        }
+        if (preset == smallcache::GeoPreset::Custom) {
+            settings.attributeError = evalFloat("attributeerror", 0, time);
+            switch (evalInt("secondary", 0, time)) {
+            case 0: settings.compression = SecondaryCompression::LZ4; break;
+            case 1: settings.compression = SecondaryCompression::Zstandard; break;
+            case 2: settings.compression = SecondaryCompression::None; break;
+            default: throw std::runtime_error("Invalid SmallCache Geo secondary compression");
+            }
+        }
+        return settings;
+    }
+
+    smallcache::GeoAttributes geoAttributes(fpreal time, smallcache::GeoPreset preset)
+    {
+        using smallcache::AttributeOwner;
+        if (preset == smallcache::GeoPreset::Lossless) return {};
+        smallcache::GeoAttributes attributes{text("attributepattern", time), {}};
+        const auto count = evalInt("attributeoverrides", 0, time);
+        for (exint index = 1; index <= count; ++index) {
+            const auto suffix = std::to_string(index);
+            auto pattern = text(("attributematch" + suffix).c_str(), time);
+            if (!pattern.isstring()) continue;
+            const auto owner = evalInt(("attributeowner" + suffix).c_str(), 0, time);
+            if (owner < 0 || owner > static_cast<exint>(AttributeOwner::Detail)) {
+                throw std::runtime_error("Invalid SmallCache Geo attribute owner");
+            }
+            smallcache::FloatError limit;
+            switch (evalInt(("attributeencoding" + suffix).c_str(), 0, time)) {
+            case 0: break;
+            case 1: limit.absolute = evalFloat(("attributeabsolute" + suffix).c_str(), 0, time); break;
+            case 2: limit.relative = evalFloat(("attributerelative" + suffix).c_str(), 0, time) / 100; break;
+            default: throw std::runtime_error("Invalid SmallCache Geo attribute accuracy");
+            }
+            std::optional<AttributeOwner> scope;
+            if (owner != 0) scope = static_cast<AttributeOwner>(owner);
+            attributes.overrides.push_back({scope, std::move(pattern), limit});
+        }
+        return attributes;
+    }
+
+    fastvdb::EncodeSettings vdbCompression(fpreal time)
     {
         fastvdb::EncodeSettings settings;
         const auto codec = evalInt("codec", 0, time);
@@ -293,13 +440,13 @@ private:
             settings.quality.codec = Codec::ZfpAccuracy;
             settings.quality.zfpAccuracy = float(evalFloat("zfp_accuracy", 0, time));
             break;
-        default: throw std::runtime_error("Invalid FastVDB codec");
+        default: throw std::runtime_error("Invalid SmallCache VDB codec");
         }
         switch (evalInt("secondary", 0, time)) {
         case 0: settings.secondaryCompression = SecondaryCompression::None; break;
         case 1: settings.secondaryCompression = SecondaryCompression::LZ4; break;
         case 2: settings.secondaryCompression = SecondaryCompression::Zstandard; break;
-        default: throw std::runtime_error("Invalid FastVDB secondary compression");
+        default: throw std::runtime_error("Invalid SmallCache VDB secondary compression");
         }
         std::vector<Override> overrides;
         const auto count = evalInt("overrides", 0, time);
@@ -338,17 +485,17 @@ private:
         case 4:
             return {quantized ? precision(evalInt("precision", 0, time)) : Precision::Adaptive,
                     float(evalFloat("absolute", 0, time)), float(evalFloat("relative", 0, time))};
-        default: throw std::runtime_error("Invalid FastVDB compression preset");
+        default: throw std::runtime_error("Invalid SmallCache VDB compression preset");
         }
     }
 
     void save(fpreal time, std::size_t& written)
     {
         if (evalInt("background_active", 0, time)) {
-            throw std::runtime_error("A background FastVDB save is active on this node");
+            throw std::runtime_error("A background SmallCache save is active on this node");
         }
         auto* source = CAST_SOPNODE(getInputFollowingOutputs(0));
-        if (!source) throw std::runtime_error("Connect a VDB source before saving");
+        if (!source) throw std::runtime_error("Connect a source before saving");
         const auto output = source == getInput(0) ? getInputReferenceConst(0)->getInputItemOutputIndex() : 0;
         OP_Context context(time);
         std::vector<std::pair<fpreal, fs::path>> frames;
@@ -371,19 +518,20 @@ private:
                 std::ranges::transform(key, key.begin(), [](wchar_t c) { return wchar_t(std::towlower(c)); });
 #endif
                 if (!unique.insert(std::move(key)).second) {
-                    throw std::runtime_error("Frame Range requires a unique Cache File per frame, such as $OS.$F4.fvdb");
+                    throw std::runtime_error(std::string(
+                        "Frame Range requires a unique Cache File per frame, such as $OS.$F4") + cacheExtension());
                 }
                 frames.emplace_back(context.getTime(), std::move(path));
                 if (step > end - frame) break;
             }
         }
 
-        UT_AutoInterrupt progress("Saving FastVDB");
+        UT_AutoInterrupt progress("Saving SmallCache");
         bool cachedCurrentFrame = false;
         for (const auto& [frameTime, path] : frames) {
             const auto check = [&] {
                 if (progress.wasInterrupted(int(written * 100 / frames.size()))) {
-                    throw std::runtime_error("FastVDB save interrupted");
+                    throw std::runtime_error("SmallCache save interrupted");
                 }
             };
             check();
@@ -392,28 +540,14 @@ private:
                                             : source->cookOutput(context, output, this);
             const GU_DetailHandleAutoReadLock lock(handle);
             const auto* detail = lock.getGdp();
-            if (!detail || source->error() >= UT_ERROR_ABORT) throw std::runtime_error("Could not cook VDB input");
-            const auto pattern = text("gridpattern", frameTime);
-            std::vector<fastvdb::GridInput> grids;
-            const GA_ROHandleS names(detail->findPrimitiveAttribute("name"));
-            for (GA_Iterator it(detail->getPrimitiveRange()); !it.atEnd(); ++it) {
-                const auto* primitive = detail->getPrimitive(*it);
-                if (primitive->getTypeId() != GA_PRIMVDB) continue;
-                const auto& vdb = *static_cast<const GU_PrimVDB*>(primitive);
-                const char* fallback = vdb.getGridName();
-                const std::string gridName = names.isValid() ? names.get(*it).toStdString()
-                                                            : (fallback ? fallback : "");
-                if (!matches(gridName, pattern)) continue;
-                const auto& sourceGrid = vdb.getGrid();
-                auto grid = sourceGrid.copyGridWithNewTree();
-                // The source detail stays locked while the writer reads the shared tree.
-                grid->setTree(std::const_pointer_cast<openvdb::TreeBase>(sourceGrid.constBaseTreePtr()));
-                GU_PrimVDB::createMetadataFromGridAttrs(*grid, vdb, *detail);
-                grids.push_back({std::move(grid), gridName});
+            if (!detail || source->error() >= UT_ERROR_ABORT) throw std::runtime_error("Could not cook cache input");
+            if (family == Family::Geo) {
+                const auto preset = static_cast<smallcache::GeoPreset>(evalInt("preset", 0, frameTime));
+                smallcache::saveGeo(path, *detail, geoCompression(frameTime, preset),
+                                    geoAttributes(frameTime, preset), check);
+            } else {
+                saveVdb(path, *detail, frameTime, check);
             }
-            auto settings = compression(frameTime);
-            settings.check = check;
-            fastvdb::writeVDB(path, grids, settings);
             ++written;
             cachedCurrentFrame |= std::abs(frameTime - time) < 1e-9;
         }
@@ -423,21 +557,48 @@ private:
         }
     }
 
+    void saveVdb(const fs::path& path, const GU_Detail& detail, fpreal time, const smallcache::Check& check)
+    {
+        const auto pattern = text("gridpattern", time);
+        std::vector<fastvdb::GridInput> grids;
+        const GA_ROHandleS names(detail.findPrimitiveAttribute("name"));
+        for (GA_Iterator it(detail.getPrimitiveRange()); !it.atEnd(); ++it) {
+            const auto* primitive = detail.getPrimitive(*it);
+            if (primitive->getTypeId() != GA_PRIMVDB) continue;
+            const auto& vdb = *static_cast<const GU_PrimVDB*>(primitive);
+            const char* fallback = vdb.getGridName();
+            const std::string name = names.isValid() ? names.get(*it).toStdString() : (fallback ? fallback : "");
+            if (!matches(name, pattern)) continue;
+            const auto& sourceGrid = vdb.getGrid();
+            auto grid = sourceGrid.copyGridWithNewTree();
+            // The source detail stays locked while the writer reads the shared tree.
+            grid->setTree(std::const_pointer_cast<openvdb::TreeBase>(sourceGrid.constBaseTreePtr()));
+            GU_PrimVDB::createMetadataFromGridAttrs(*grid, vdb, detail);
+            grids.push_back({std::move(grid), name});
+        }
+        auto settings = vdbCompression(time);
+        settings.check = check;
+        fastvdb::writeVDB(path, grids, settings);
+    }
+
+    Family family;
     Mode mode;
 };
 
-template<Mode mode>
+template<Family family, Mode mode>
 void registerNode(OP_OperatorTable* table, const char* type, const char* name, unsigned minInputs,
                   unsigned maxInputs)
 {
     static const std::string ds = std::string("{ name parameters\n") +
         (mode == Mode::Cache ? loadParm : "") + (mode != Mode::Write ? reloadParm : "") +
-        fileParms + (mode != Mode::Read ? saveParms : "") + "}";
+        (family == Family::VDB ? vdbFileParms : geoFileParms) +
+        (mode == Mode::Read ? "" : saveParms) +
+        (mode == Mode::Read ? "" : family == Family::VDB ? vdbCompressionParms : geoCompressionParms) + "}";
     static PRM_TemplateBuilder builder(UT_StringHolder(type), ds.c_str());
     if (builder.justBuilt()) {
-        if constexpr (mode != Mode::Write) builder.setCallback("reload", FastVDBSop::reloadButton);
+        if constexpr (mode != Mode::Write) builder.setCallback("reload", SmallCacheSop::reloadButton);
         if constexpr (mode != Mode::Read) {
-            builder.setCallback("save", FastVDBSop::saveButton);
+            builder.setCallback("save", SmallCacheSop::saveButton);
             builder.setNoCook("status", true);
             builder.setNoCook("background_status", true);
             builder.setNoCook("background_active", true);
@@ -445,11 +606,11 @@ void registerNode(OP_OperatorTable* table, const char* type, const char* name, u
             builder.setNoCook("background_frameonly", true);
         }
     }
-    auto* op = new OP_Operator(type, name, FastVDBSop::create<mode>, builder.templates(),
+    auto* op = new OP_Operator(type, name, SmallCacheSop::create<family, mode>, builder.templates(),
                                minInputs, maxInputs, nullptr,
                                mode == Mode::Read ? OP_FLAG_GENERATOR : 0);
-    op->setOpTabSubMenuPath("Volume/FastVDB");
-    op->setIconName("SOP_vdb");
+    op->setOpTabSubMenuPath(family == Family::VDB ? "SmallCache/VDB" : "SmallCache/Geo");
+    op->setIconName(family == Family::VDB ? "SOP_vdb" : "SOP_filecache");
     table->addOperator(op);
 }
 
@@ -458,7 +619,13 @@ void registerNode(OP_OperatorTable* table, const char* type, const char* name, u
 void newSopOperator(OP_OperatorTable* table)
 {
     openvdb::initialize();
-    registerNode<Mode::Cache>(table, "fastvdb_filecache", "FastVDB File Cache", 0, 1);
-    registerNode<Mode::Read>(table, "fastvdb_read", "FastVDB Read", 0, 0);
-    registerNode<Mode::Write>(table, "fastvdb_write", "FastVDB Write", 1, 1);
+    registerNode<Family::VDB, Mode::Cache>(table, "smallcache_vdb", "SmallCache VDB", 0, 1);
+    registerNode<Family::VDB, Mode::Write>(table, "smallcache_vdb_encode", "SmallCache VDB Encode", 1, 1);
+    registerNode<Family::VDB, Mode::Read>(table, "smallcache_vdb_decode", "SmallCache VDB Decode", 0, 0);
+    registerNode<Family::Geo, Mode::Cache>(table, "smallcache_geo", "SmallCache Geo", 0, 1);
+    registerNode<Family::Geo, Mode::Write>(table, "smallcache_geo_encode", "SmallCache Geo Encode", 1, 1);
+    registerNode<Family::Geo, Mode::Read>(table, "smallcache_geo_decode", "SmallCache Geo Decode", 0, 0);
+    table->setOpAlias("smallcache_vdb", "fastvdb_filecache");
+    table->setOpAlias("smallcache_vdb_encode", "fastvdb_write");
+    table->setOpAlias("smallcache_vdb_decode", "fastvdb_read");
 }

@@ -86,14 +86,14 @@ def main():
     source.parm("file").set(f"$HIP/{source_path}/TestVolume_v1.$F4.vdb")
     writers, readers = {}, {}
     for key, _, mode, setting in MODES:
-        writer = obj.createNode("fastvdb_write", f"write_{key}")
+        writer = obj.createNode("smallcache_vdb_encode", f"write_{key}")
         writer.setInput(0, source)
         writer.parm("codec").set(mode)
         if setting:
             writer.parm(setting[0]).set(setting[1])
         file = f"$HIP/codec-cache/{key}.$F4.fvdb"
         writer.parm("file").set(file)
-        reader = obj.createNode("fastvdb_read", key)
+        reader = obj.createNode("smallcache_vdb_decode", key)
         reader.parm("file").set(file)
         writers[key], readers[key] = writer, reader
     verify(writers["balanced"].parm("codec").menuItems() ==

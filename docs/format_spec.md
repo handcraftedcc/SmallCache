@@ -1,4 +1,4 @@
-# FastVDB binary format 1.2
+# SmallCache VDB binary format 1.2
 
 A file holds the grids for one frame. All numeric fields use explicit little-endian encoding. Floats use IEEE-754 binary32 except within OpenVDB's metadata and transform encoding.
 
