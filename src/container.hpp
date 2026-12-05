@@ -1,0 +1,66 @@
+#pragma once
+
+#include <fastvdb/codec.hpp>
+#include <fastvdb/read_profile.hpp>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+namespace fastvdb {
+
+enum class ChunkKind : std::uint8_t { Metadata = 1, Tiles = 2, Leaves = 3 };
+constexpr std::uint16_t zstandardMinorVersion = 2;
+
+struct Chunk {
+    ChunkKind kind;
+    SecondaryCompression codec = SecondaryCompression::None;
+    std::uint32_t count = 0;
+    std::uint32_t rawSize = 0;
+    Bytes data;
+    std::uint32_t checksumSeed = 0;
+    std::uint32_t expectedChecksum = 0;
+};
+
+struct GridEntry {
+    std::string name;
+    std::uint8_t components;
+    std::uint64_t begin = 0;
+    std::uint64_t end = 0;
+};
+
+Chunk pack(ChunkKind kind, std::uint32_t count, Bytes data, SecondaryCompression secondary);
+Bytes unpack(Chunk chunk, ReadProfile::Duration* checksumTime = nullptr,
+             ReadProfile::Duration* decompressTime = nullptr);
+
+class Writer {
+public:
+    explicit Writer(const std::filesystem::path& path, std::uint16_t minorVersion = 0);
+    ~Writer();
+    void beginGrid(std::string name, std::uint8_t components);
+    void write(const Chunk& chunk);
+    void finish();
+
+private:
+    std::filesystem::path destination, scratch, temporary;
+    std::ofstream stream;
+    std::vector<GridEntry> entries;
+    std::uint16_t minorVersion;
+};
+
+class Reader {
+public:
+    explicit Reader(const std::filesystem::path& path);
+    const std::vector<GridEntry>& grids() const { return entries; }
+    bool hasSpatialModes() const { return minorVersion >= 1; }
+    void beginGrid(const GridEntry& entry);
+    bool more() const { return remaining != 0; }
+    Chunk read(ReadProfile* profile = nullptr);
+
+private:
+    std::ifstream stream;
+    std::vector<GridEntry> entries;
+    std::uint64_t remaining = 0;
+    std::uint16_t minorVersion = 0;
+};
+
+} // namespace fastvdb
