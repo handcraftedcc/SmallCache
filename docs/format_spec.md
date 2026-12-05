@@ -1,4 +1,4 @@
-# SmallCache VDB binary format 1.2
+# SmallCache VDB binary format 1.0
 
 A file holds the grids for one frame. All numeric fields use explicit little-endian encoding. Floats use IEEE-754 binary32 except within OpenVDB's metadata and transform encoding.
 
@@ -6,13 +6,13 @@ A file holds the grids for one frame. All numeric fields use explicit little-end
 
 The 32-byte header contains the four-byte magic `FVDB`, a `u16` major version, a `u16` minor version, a reserved `u32` (zero), the grid count as `u32`, the grid-directory offset as `u64`, and the total file size as `u64`.
 
-Readers accept minor versions 0, 1 and 2. A frame configured for Zstandard uses 1.2 and can contain any value mode. With LZ4 or stored chunks, a frame with a spatial codec uses 1.1 and can mix spatial records with the 1.0 value modes. Other LZ4 or stored-only frames use 1.0.
+Writers emit version 1.0, and readers reject any other version. A frame can mix every chunk codec and value mode below.
 
 The grid directory ends at EOF. Each record contains the grid's start and exclusive end offsets as two `u64` values, a component count as `u8` (1 for float or 3 for Vec3f), a `u16` name length, and that many UTF-8 name bytes. Grid byte ranges are contiguous and stored in directory order. The directory supports seeking directly to selected grids.
 
 ## Chunks
 
-Each grid starts with one metadata chunk, followed by its tile chunks and leaf chunks. Every chunk is independently stored or compressed. The 20-byte chunk header contains two `u8` values for kind (1 metadata, 2 tiles, 3 leaves) and codec (0 stored, 1 C-Blosc frame using LZ4, 2 C-Blosc frame using Zstandard), a reserved `u16` (zero), and four `u32` values for record count, uncompressed size, stored size, and CRC-32. Codec 2 requires format 1.2. The CRC covers the first 16 header bytes and the stored payload. Chunks are written in order and have a 16 MiB uncompressed size limit. Writers store a chunk directly when compression would fail to reduce its size.
+Each grid starts with one metadata chunk, followed by its tile chunks and leaf chunks. Every chunk is independently stored or compressed. The 20-byte chunk header contains two `u8` values for kind (1 metadata, 2 tiles, 3 leaves) and codec (0 stored, 1 C-Blosc frame using LZ4, 2 C-Blosc frame using Zstandard), a reserved `u16` (zero), and four `u32` values for record count, uncompressed size, stored size, and CRC-32. The CRC covers the first 16 header bytes and the stored payload. Chunks are written in order and have a 16 MiB uncompressed size limit. Writers store a chunk directly when compression would fail to reduce its size.
 
 - **Metadata** has one record. It includes the OpenVDB file-format version and library major/minor versions as `u32` values, the float background components, and the OpenVDB grid metadata and transform byte streams.
 - **Tiles** have a level/state byte, three `i32` origin components, and one or three float values. Bits 0–1 store the OpenVDB tree level (1–3). Bit 2 is the active flag. Omitted internal tiles are inactive at the grid background.

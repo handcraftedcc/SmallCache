@@ -1,12 +1,10 @@
 """Exercise the SmallCache Geo SOPs with Houdini 22 hython."""
 
 import argparse
-import json
 import math
 from pathlib import Path
 import random
 import struct
-import zlib
 
 import hou
 
@@ -112,6 +110,12 @@ def set_path(node, path):
     node.parm("file").set(path.as_posix())
 
 
+def set_preset(node, name):
+    """Choose a compression preset the way the UI does, so its callback fills in the settings."""
+    node.parm("preset").set(name)
+    node.parm("preset").pressButton()
+
+
 def save(node, frames=1):
     node.parm("save").pressButton()
     expected = f"Saved {frames} frame" + ("s" if frames != 1 else "")
@@ -122,83 +126,6 @@ def stash(obj, geometry, name):
     node = obj.createNode("stash", name)
     node.parm("stash").set(geometry)
     return node
-
-
-def prototype_frame(path, predicted, bad_index=False):
-    point_codes = ((0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0), (8, 0, 0), (8, 4, 0))
-    quads = ((1, 2, 3, 0), (4, 5, 2, 1))
-    point_uv = point_codes
-    corner_uv = [point_uv[p] for quad in quads for p in quad]
-    corner_uv[6] = (0, 8, 0)
-    meta = {"position_step": 0.25, "uv_step": 0.125, "groups": ["front", "shared"],
-            "polygon": "closed quads", "uv_default": [0.0, 0.125, 0.25],
-            "uv_qualifier": "Texture Coord", "streams": {}}
-    parts = []
-
-    def stream(name, rows, prediction=0):
-        if prediction == 2:
-            rows = [rows[0]] + [tuple(a - b for a, b in zip(current, previous))
-                                 for previous, current in zip(rows, rows[1:])]
-        raw = struct.pack("<" + "i" * sum(map(len, rows)), *(value for row in rows for value in row))
-        # C-Blosc's memcpy block representation is valid for tiny uncompressed streams.
-        block = struct.pack("<BBBBIII", 2, 1, 2, 4, len(raw), len(raw), len(raw) + 16) + raw
-        meta["streams"][name] = [[len(rows), len(rows[0])], "<i4", prediction, len(block)]
-        parts.append(block)
-
-    if predicted:
-        order = tuple(dict.fromkeys(p for quad in quads for p in quad))
-        zz = lambda value: 2 * value if value >= 0 else -2 * value - 1
-        tracks = tuple(tuple(map(zz, (track[0], *(b - a for a, b in zip(track, track[1:])))))
-                       for track in zip(*(point_codes[p] for p in order)))
-        stream("positions_first_use", tracks)
-        stream("indices_planar", list(zip(*quads)))
-        stream("point_uv", point_uv, 2)
-        stream("seam_uv", (corner_uv[6],))
-        stream("seam_locations", ((6,),))
-    else:
-        stream("positions", point_codes)
-        stream("indices", ((99, *quads[0][1:]), quads[1]) if bad_index else quads)
-        stream("uv", corner_uv)
-    stream("groups", ((3,), (2,)), 2)
-    metadata = json.dumps(meta).encode()
-    body = metadata + b"".join(parts)
-    path.write_bytes(struct.pack("<4sII", b"SCPG", len(metadata), zlib.crc32(body)) + body)
-    return point_codes, quads, corner_uv
-
-
-def check_experimental_loader(reader, output):
-    def fails(path, message):
-        set_path(reader, path)
-        try:
-            reader.cook(force=True)
-        except hou.OperationFailed:
-            pass
-        assert any(message in error for error in reader.errors()), reader.errors()
-
-    direct = output / "direct.scgeo-probe"
-    predicted = output / "predicted.scgeo-probe"
-    positions, quads, uv = prototype_frame(direct, predicted=False)
-    prototype_frame(predicted, predicted=True)
-    fails(direct, ".fcache")
-    reader.parm("experimentalprototype").set(1)
-    for path in (predicted, direct):
-        set_path(reader, path)
-        geo = cooked(reader)
-        assert geo.pointFloatAttribValues("P") == tuple(x * 0.25 for p in positions for x in p)
-        assert geo.vertexFloatAttribValues("uv") == tuple(x * 0.125 for p in uv for x in p)
-        attr = geo.findVertexAttrib("uv")
-        assert attr.qualifier() == "Texture Coord" and attr.defaultValue() == (0.0, 0.125, 0.25)
-        assert tuple(tuple(v.point().number() for v in p.vertices()) for p in geo.prims()) == quads
-        assert all(p.isClosed() for p in geo.prims())
-        assert [p.number() for p in geo.findPrimGroup("front").prims()] == [0]
-        assert [p.number() for p in geo.findPrimGroup("shared").prims()] == [0, 1]
-    invalid = output / "invalid-index.scgeo-probe"
-    prototype_frame(invalid, predicted=False, bad_index=True)
-    fails(invalid, "invalid point index")
-    checksum = output / "invalid-checksum.scgeo-probe"
-    checksum.write_bytes(direct.read_bytes()[:-1])
-    fails(checksum, "checksum")
-    reader.parm("experimentalprototype").set(0)
 
 
 def attribute_rule(node, index, owner, pattern, accuracy, tolerance=0):
@@ -224,9 +151,13 @@ def check_lossy_overrides(obj, writer, reader, source, output):
     path = output / "attribute-overrides.fcache"
     set_path(writer, path)
     set_path(reader, path)
-    writer.parm("preset").set("balanced")
-    writer.parm("overridepositionerror").set(1)
+    set_preset(writer, "balanced")
+    assert writer.parm("positionerror").eval() == 0.001
+    assert writer.parm("attributeerror").eval() == 0.001
+    assert writer.parm("secondary").evalAsString() == "zstd"
     writer.parm("positionerror").set(0)
+    writer.parm("positionerror").pressButton()
+    assert writer.parm("preset").evalAsString() == "custom"
     writer.parm("attributepattern").set("foam uv")
     writer.parm("attributeoverrides").set(4)
     attribute_rule(writer, 1, "point", "foam", "relative", 1.25)
@@ -258,10 +189,17 @@ def check_lossy_overrides(obj, writer, reader, source, output):
     assert 0 < absolute <= 0.006, absolute
     print(f"Owner-scoped overrides: point error {relative:.4%}, primitive error {absolute:.7g}")
 
-    writer.parm("preset").set("lossless")
+    set_preset(writer, "lossless")
+    writer.parm("attributeoverrides").set(0)
+    writer.parm("attributepattern").set("")
     writer.updateParmStates()
-    assert writer.parm("positionerror").isHidden()
-    assert writer.parm("attributeoverrides").isHidden()
+    assert not writer.parm("positionerror").isHidden()
+    assert writer.parm("positionerror").eval() == 0 and writer.parm("attributeerror").eval() == 0
+    assert not writer.parm("zstdlevel").isHidden()
+    writer.parm("secondary").set("lz4")
+    writer.updateParmStates()
+    assert writer.parm("zstdlevel").isHidden()
+    set_preset(writer, "lossless")
     save(writer)
     reader.parm("reload").pressButton()
     actual = cooked(reader)
@@ -314,8 +252,8 @@ def experimental_chunk_kinds(data):
 
 def check_experimental_cache(obj, cache, surface, interleaved, output):
     mixed, cloud = experimental_sources(obj, surface)
-    cache.parm("experimentalprototype").set(1)
-    cache.parm("preset").set("compact")
+    cache.parm("experimental").set(1)
+    set_preset(cache, "compact")
     cache.parm("attributeoverrides").set(1)
     attribute_rule(cache, 1, "vertex", "uv", "absolute", 0.001)
     for name, source in (("mixed", mixed), ("pointcloud", cloud), ("interleaved", interleaved)):
@@ -327,14 +265,15 @@ def check_experimental_cache(obj, cache, surface, interleaved, output):
         save(cache)
         assert cache.parm("loadfromdisk").eval()
         data = path.read_bytes()
-        assert struct.unpack_from("<4sHH", data) == (b"SCGE", 1, 1)
+        assert struct.unpack_from("<4sHH", data) == (b"SCGE", 1, 0)
         actual = cooked(cache)
         assert_structure(expected, actual)
         left, right = expected.pointFloatAttribValues("P"), actual.pointFloatAttribValues("P")
         error = max(math.dist(left[i:i+3], right[i:i+3]) for i in range(0, len(left), 3))
         assert error <= 0.005000001
         if name == "mixed":
-            assert {7, 10, 11, 12} <= experimental_chunk_kinds(data)
+            assert {10, 11, 12} <= experimental_chunk_kinds(data)
+            assert experimental_chunk_kinds(data) & {13, 15}
             assert 0 < error
             a, b = expected.vertexFloatAttribValues("uv"), actual.vertexFloatAttribValues("uv")
             assert 0 < max(abs(x - y) for x, y in zip(a, b)) <= 0.001
@@ -349,10 +288,204 @@ def check_experimental_cache(obj, cache, surface, interleaved, output):
             assert expected.vertexFloatAttribValues("corner") == actual.vertexFloatAttribValues("corner")
 
     # A disabled experimental setting can still play a frame that describes its own layout.
-    cache.parm("experimentalprototype").set(0)
+    cache.parm("experimental").set(0)
     assert_structure(expected, cooked(cache))
     cache.parm("loadfromdisk").set(0)
     cache.parm("attributeoverrides").set(0)
+
+
+def topology_sources():
+    """Polygon meshes that stress the adjacency connectivity coder and parallelogram prediction."""
+    rng = random.Random(5)
+    n = 24
+
+    def lattice(shuffle=None, extra=0):
+        geometry = hou.Geometry()
+        coordinates = [(x * 0.1 + rng.random() * 0.03, rng.random() * 0.2, y * 0.1 + rng.random() * 0.03)
+                       for y in range(n) for x in range(n)]
+        if shuffle:
+            coordinates = [coordinates[i] for i in shuffle]
+        coordinates += [(rng.random(), rng.random(), rng.random()) for _ in range(extra)]
+        return geometry, geometry.createPoints(coordinates)
+
+    def polygon(geometry, points, indices, closed=True):
+        face = geometry.createPolygon(is_closed=closed)
+        for i in indices:
+            face.addVertex(points[i])
+
+    sources = {}
+    geometry, points = lattice()
+    for y in range(n - 1):
+        for x in range(n - 1):
+            b = y * n + x
+            polygon(geometry, points, (b, b + 1, b + n + 1))
+            polygon(geometry, points, (b, b + n + 1, b + n))
+    sources["triangles"] = geometry
+
+    geometry, points = lattice()
+    for y in range(n - 1):
+        for x in range(n - 1):
+            b = y * n + x
+            r = rng.random()
+            if r < 0.3:
+                polygon(geometry, points, (b, b + 1, b + n + 1, b + n))
+            elif r < 0.6:
+                polygon(geometry, points, (b, b + 1, b + n + 1))
+                polygon(geometry, points, (b, b + n + 1, b + n))
+            elif r < 0.8 and x < n - 2:
+                polygon(geometry, points, (b, b + 1, b + 2, b + n + 2, b + n + 1, b + n))
+            else:
+                polygon(geometry, points, (b + n, b, b + 1, b + n + 1), closed=(x + y) % 2 == 0)
+    sources["mixed_open"] = geometry
+
+    order = list(range(n * n))
+    rng.shuffle(order)
+    inverse = [0] * len(order)
+    for i, p in enumerate(order):
+        inverse[p] = i
+    geometry, points = lattice(shuffle=order, extra=64)
+    quads = [(y * n + x, y * n + x + 1, y * n + x + n + 1, y * n + x + n)
+             for y in range(n - 1) for x in range(n - 1)]
+    rng.shuffle(quads)
+    for quad in quads:
+        polygon(geometry, points, [inverse[i] for i in quad])
+    sources["shuffled_unreferenced"] = geometry
+
+    geometry = hou.Geometry()
+    points = geometry.createPoints([(rng.random(), rng.random(), rng.random()) for _ in range(12)])
+    for indices in ((0, 1, 2), (1, 0, 3), (1, 0, 4), (0, 1, 5), (0, 1, 2), (2, 1, 0), (6,), (6, 7), (7, 6),
+                    (8, 8, 9, 9), (8, 9, 10, 8, 9, 10, 11), (3, 3, 3)):
+        polygon(geometry, points, indices)
+    sources["non_manifold"] = geometry
+
+    geometry = hou.Geometry()
+    points = geometry.createPoints([(rng.random(), rng.random(), rng.random()) for _ in range(2000)])
+    for _ in range(6000):
+        polygon(geometry, points, [rng.randrange(2000) for _ in range(rng.choice((3, 4, 4, 5, 7)))])
+    sources["soup"] = geometry
+    return sources
+
+
+def check_experimental_topology(obj, cache, output):
+    """Geo 1.2 predictive connectivity and positions restore exact numbering and corner order."""
+    cache.parm("experimental").set(1)
+    set_preset(cache, "compact")
+    for name, geometry in topology_sources().items():
+        cache.parm("loadfromdisk").set(0)
+        source = stash(obj, geometry, f"topology_{name}")
+        cache.setInput(0, source)
+        path = output / f"topology-{name}.fcache"
+        set_path(cache, path)
+        expected = cooked(source)
+        save(cache)
+        data = path.read_bytes()
+        assert struct.unpack_from("<4sHH", data) == (b"SCGE", 1, 0)
+        kinds = experimental_chunk_kinds(data)
+        assert kinds & {13, 15} and not kinds & {7}, (name, kinds)
+        actual = cooked(cache)
+        assert_structure(expected, actual)
+        left, right = expected.pointFloatAttribValues("P"), actual.pointFloatAttribValues("P")
+        assert max(math.dist(left[i:i + 3], right[i:i + 3]) for i in range(0, len(left), 3)) <= 0.005000001
+        print(f"Topology {name}: {path.stat().st_size} bytes, chunk kinds {sorted(kinds)}")
+    cache.parm("loadfromdisk").set(0)
+
+
+def numeric_storage_geometry(obj):
+    """Points, quads and detail data with float16 and 8/16/32/64-bit integer attributes."""
+    rng = random.Random(11)
+    count = 3000
+    geometry = hou.Geometry()
+    points = geometry.createPoints([(i * 0.01, rng.random(), -rng.random()) for i in range(count)])
+    quads = []
+    for i in range(0, count - 4, 4):
+        face = geometry.createPolygon()
+        quads.append(face)
+        for j in range(4):
+            face.addVertex(points[i + j])
+    specials = [0.0, -0.0, math.inf, -math.inf, math.nan, 65504.0, -65504.0, 6.0e-8, 1.0e-4, 0.5]
+    values = specials + [math.sin(i * 0.01) * 12.5 for i in range(count - len(specials))]
+    smooth = [math.sin(i * 0.002 + c) * 7.0 for i in range(count) for c in range(3)]
+    spec = {
+        "h3": (3, smooth, hou.attribType.Point),
+        "hs": (1, values, hou.attribType.Point),
+        "hconst": (1, [0.75] * count, hou.attribType.Point),
+    }
+    for name, (size, data, owner) in spec.items():
+        geometry.addAttrib(owner, name, tuple([0.0] * size) if size > 1 else 0.0)
+        geometry.setPointFloatAttribValues(name, data)
+    ints = {
+        "i8": (1, [rng.randint(-128, 127) for _ in range(count)]),
+        "u8": (1, [rng.randint(0, 255) for _ in range(count)]),
+        "i16": (2, [rng.randint(-32768, 32767) for _ in range(2 * count)]),
+        "i32": (1, [rng.randint(-2**31, 2**31 - 1) for _ in range(count)] ),
+        "i64": (1, [rng.choice((-2**63, 2**63 - 1, 0, -1, 1, rng.randint(-2**62, 2**62))) for _ in range(count)]),
+        "ids": (1, list(range(count))),
+        "shuffled": (1, rng.sample(range(100000, 100000 + count), count)),
+        "const": (1, [123456] * count),
+    }
+    precision = {"i8": "int8", "u8": "uint8", "i16": "int16", "i32": "int32", "i64": "int64",
+                 "ids": "int32", "shuffled": "int32", "const": "int32"}
+    for name, (size, data) in ints.items():
+        geometry.addAttrib(hou.attribType.Point, name, tuple([0] * size) if size > 1 else 0)
+        geometry.setPointIntAttribValues(name, data)
+    geometry.addAttrib(hou.attribType.Prim, "pf", 0.0)
+    geometry.setPrimFloatAttribValues("pf", [i * 0.37 - 100 for i in range(len(quads))])
+    geometry.addAttrib(hou.attribType.Prim, "pi", 0)
+    geometry.setPrimIntAttribValues("pi", [rng.randint(-5000, 5000) for _ in quads])
+    geometry.addAttrib(hou.attribType.Vertex, "vi", 0)
+    geometry.setVertexIntAttribValues("vi", [(i // 4) * 7 + i % 4 for i in range(4 * len(quads))])
+    geometry.addAttrib(hou.attribType.Global, "dh", (0.0, 0.0, 0.0))
+    geometry.setGlobalAttribValue("dh", (0.5, -2.25, 100.0))
+    geometry.addAttrib(hou.attribType.Global, "di", 0)
+    geometry.setGlobalAttribValue("di", -42)
+    cast = obj.createNode("attribcast")
+    cast.setInput(0, stash(obj, geometry, "numeric_storage_source"))
+    casts = [("point", "h3 hs hconst", "fpreal16"), ("primitive", "pf", "fpreal16"),
+             ("detail", "dh", "fpreal16"), ("vertex", "vi", "int16"), ("primitive", "pi", "int16"),
+             ("detail", "di", "int64")] + [("point", n, p) for n, p in precision.items()]
+    cast.parm("numcasts").set(len(casts))
+    for i, (owner, names, prec) in enumerate(casts, 1):
+        cast.parm(f"class{i}").set(owner)
+        cast.parm(f"attribs{i}").set(names)
+        cast.parm(f"precision{i}").set(prec)
+    return cooked(cast)
+
+
+def check_numeric_attributes(source, roundtrip):
+    """roundtrip(geometry, tolerance) must return the geometry restored from a SmallCache Geo frame.
+
+    tolerance None means lossless; otherwise every float attribute is lossy at that absolute error."""
+    exact = roundtrip(source, None)
+    assert_structure(source, exact)
+    for owner in ("point", "prim", "vertex", "global"):
+        for attribute in getattr(source, owner + "Attribs")():
+            name = attribute.name()
+            if attribute.dataType() == hou.attribData.Float and owner != "global":
+                kind = {"point": "point", "prim": "prim", "vertex": "vertex"}[owner]
+                fetch = f"{kind}FloatAttribValuesAsString"
+                assert getattr(source, fetch)(name) == getattr(exact, fetch)(name), (owner, name)
+            elif attribute.dataType() == hou.attribData.Int and owner != "global":
+                fetch = f"{owner}IntAttribValues"
+                assert getattr(source, fetch)(name) == getattr(exact, fetch)(name), (owner, name)
+    for name in ("dh", "di"):
+        assert source.attribValue(name) == exact.attribValue(name)
+    tolerance = 0.005
+    lossy = roundtrip(source, tolerance)
+    assert_structure(source, lossy)
+    for name in ("h3", "hconst"):
+        before, after = source.pointFloatAttribValues(name), lossy.pointFloatAttribValues(name)
+        assert max(abs(a - b) for a, b in zip(before, after)) <= tolerance, name
+    before, after = source.pointFloatAttribValues("hs"), lossy.pointFloatAttribValues("hs")
+    assert source.pointFloatAttribValuesAsString("hs")[:40] == lossy.pointFloatAttribValuesAsString("hs")[:40]
+    for a, b in zip(before, after):
+        if math.isfinite(a):
+            assert abs(a - b) <= tolerance
+    assert max(abs(a - b) for a, b in zip(source.primFloatAttribValues("pf"), lossy.primFloatAttribValues("pf"))) <= tolerance
+    for name in ("i8", "u8", "i16", "i32", "i64", "ids", "shuffled", "const"):
+        assert source.pointIntAttribValues(name) == lossy.pointIntAttribValues(name), name
+    assert source.primIntAttribValues("pi") == lossy.primIntAttribValues("pi")
+    assert source.vertexIntAttribValues("vi") == lossy.vertexIntAttribValues("vi")
+    print("Float16 and integer attribute streams round trip")
 
 
 def main():
@@ -366,19 +499,14 @@ def main():
     obj = hou.node("/obj").createNode("geo", "geo_test")
     cloud = stash(obj, point_cloud(8253, special_values=True), "cloud")
     surface = stash(obj, mesh(98), "surface")
-    writer = obj.createNode("smallcache_geo_encode")
-    reader = obj.createNode("smallcache_geo_decode")
+    writer = obj.createNode("smallcache_geo", "writer")
+    reader = obj.createNode("smallcache_geo", "reader")
+    reader.parm("loadfromdisk").set(1)
     cache = obj.createNode("smallcache_geo")
-    assert writer.type().description() == "SmallCache Geo Encode"
-    assert reader.type().description() == "SmallCache Geo Decode"
     assert cache.type().description() == "SmallCache Geo"
     available = hou.sopNodeTypeCategory().nodeTypes()
-    visible = {name for name, node_type in available.items()
-               if name.startswith("smallcache_") and not node_type.hidden()}
-    assert visible == {"smallcache_vdb", "smallcache_geo"}, visible
-    cache.parm("loadfromdisk").set(1)
-    check_experimental_loader(cache, output)
-    cache.parm("loadfromdisk").set(0)
+    types = {name for name in available if name.startswith("smallcache_")}
+    assert types == {"smallcache_vdb", "smallcache_geo"}, types
 
     for kind, source in (("particles", cloud), ("surface", surface), ("empty", stash(obj, hou.Geometry(), "empty"))):
         writer.setInput(0, source)
@@ -430,6 +558,7 @@ def main():
 
     check_lossy_overrides(obj, writer, reader, surface, output)
     check_experimental_cache(obj, cache, surface, interleaved, output)
+    check_experimental_topology(obj, cache, output)
 
     switch = obj.createNode("switch")
     switch.setInput(0, cloud)
@@ -438,7 +567,7 @@ def main():
     cache.setInput(0, switch)
     set_path(cache, output / "sequence.$F4.fcache")
     set_path(reader, output / "sequence.$F4.fcache")
-    cache.parm("preset").set("custom")
+    set_preset(cache, "custom")
     cache.parm("positionerror").set(0.005)
     cache.parm("attributeerror").set(0.002)
     cache.parm("attributepattern").set("v uv foam id signed")
@@ -483,10 +612,27 @@ def main():
         pass
     assert any("checksum" in error for error in reader.errors()), reader.errors()
 
+    def attribute_roundtrip(geometry, tolerance):
+        source = stash(obj, geometry, "attribute_storage_roundtrip")
+        writer.setInput(0, source)
+        path = output / "attribute-storage.fcache"
+        set_path(writer, path)
+        set_path(reader, path)
+        set_preset(writer, "lossless")
+        if tolerance is not None:
+            writer.parm("preset").set("custom")
+            writer.parm("attributeerror").set(tolerance)
+            writer.parm("attributepattern").set("*")
+        save(writer)
+        reader.parm("reload").pressButton()
+        return cooked(reader)
+
+    check_numeric_attributes(numeric_storage_geometry(obj), attribute_roundtrip)
+
     if args.background:
         set_path(cache, output / "background.$F4.fcache")
         cache.parm("loadfromdisk").set(0)
-        cache.parm("experimentalprototype").set(1)
+        cache.parm("experimental").set(1)
         cache.parm("attributeoverrides").set(1)
         attribute_rule(cache, 1, "point", "v", "exact")
         hou.setFrame(2)

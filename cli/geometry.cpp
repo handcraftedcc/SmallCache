@@ -72,6 +72,8 @@ Options parseOptions(int argc, char** argv)
     auto preset = GeoPreset::Lossless;
     bool experimental = false;
     std::optional<double> positionError, attributeError;
+    std::optional<fastvdb::SecondaryCompression> secondary;
+    std::optional<int> zstdLevel;
     GeoAttributes attributes;
     for (int i = 4; i < argc;) {
         const std::string_view option = argv[i++];
@@ -83,10 +85,22 @@ Options parseOptions(int argc, char** argv)
         const std::string value = argv[i++];
         if (option == "--preset") {
             preset = parsePreset(value);
+        } else if (option == "--secondary") {
+            using fastvdb::SecondaryCompression;
+            if (value == "lz4") secondary = SecondaryCompression::LZ4;
+            else if (value == "zstd") secondary = SecondaryCompression::Zstandard;
+            else if (value == "none") secondary = SecondaryCompression::None;
+            else if (value == "rans") secondary = SecondaryCompression::Rans;
+            else throw std::invalid_argument("Invalid secondary compression: " + value);
         } else if (option == "--attributes") {
             attributes.pattern = UT_StringHolder(value.c_str());
         } else if (option == "--position-error" || option == "--attribute-error") {
             (option == "--position-error" ? positionError : attributeError) = parseTolerance(value);
+        } else if (option == "--zstd-level") {
+            zstdLevel = std::stoi(value);
+            if (*zstdLevel < 1 || *zstdLevel > 9) throw std::invalid_argument("--zstd-level must be between 1 and 9");
+        } else if (option == "--exclude-attributes") {
+            attributes.exclude = UT_StringHolder(value.c_str());
         } else if (option == "--keep-attribute") {
             attributes.overrides.push_back(parseAttributeOverride(value, {}));
         } else if (option == "--attribute-absolute" || option == "--attribute-relative") {
@@ -103,6 +117,8 @@ Options parseOptions(int argc, char** argv)
     settings.experimental = experimental;
     if (positionError) settings.positionError = *positionError;
     if (attributeError) settings.attributeError = *attributeError;
+    if (secondary) settings.compression = *secondary;
+    if (zstdLevel) settings.zstdLevel = *zstdLevel;
     return {settings, std::move(attributes)};
 }
 
@@ -198,11 +214,9 @@ int geoCommand(int argc, char** argv)
         saveGeo(pathFromUtf8(argv[3]), source, options.settings, options.attributes);
         return 0;
     }
-    if (command == "decode" && (argc == 4 || (argc == 5 && std::string_view(argv[4]) == "--experimental"))) {
+    if (command == "decode" && argc == 4) {
         GU_Detail restored;
-        const auto path = pathFromUtf8(argv[2]);
-        if (argc == 5) loadExperimentalGeo(path, restored);
-        else loadGeo(path, restored);
+        loadGeo(pathFromUtf8(argv[2]), restored);
         if (!restored.save(argv[3], nullptr)) throw std::runtime_error("Houdini could not save decoded geometry");
         return 0;
     }
@@ -212,11 +226,13 @@ int geoCommand(int argc, char** argv)
     }
     std::cerr << "smallcache geo encode input.bgeo.sc output.fcache [options]\n"
                  "smallcache geo decode input.fcache output.bgeo.sc\n"
-                 "smallcache geo decode input.scgeo-probe output.bgeo.sc --experimental\n"
                  "smallcache geo benchmark input.bgeo.sc results.csv [options]\n"
                  "Options: --preset lossless|fast|production|balanced|compact|preview\n"
                  "         --experimental\n"
+                 "         --secondary lz4|zstd|none|rans (default: preset)\n"
+                 "         --zstd-level 1-9 (default 5; 1 fastest, 9 smallest)\n"
                  "         --position-error distance --attribute-error value --attributes 'pattern'\n"
+                 "         --exclude-attributes 'pattern' (leave out, e.g. paradigm_profile)\n"
                  "         --keep-attribute [owner:]pattern\n"
                  "         --attribute-absolute [owner:]pattern value\n"
                  "         --attribute-relative [owner:]pattern percent\n"

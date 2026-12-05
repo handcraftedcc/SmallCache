@@ -7,7 +7,7 @@ import time
 import hou
 
 import smallcache_jobs
-from houdini_roundtrip import compare, geometry, set_range, verify
+from houdini_roundtrip import cache_reader, compare, geometry, set_range, verify
 
 
 def wait_for(node, condition, seconds=90):
@@ -55,7 +55,7 @@ def main():
     verify(len(state["completed"]) == 14, "Resume did not finish the requested range")
     verify(all(state["completed"][frame] == signature for frame, signature in completed.items()),
            "Resume overwrote a completed frame")
-    reader = obj.createNode("smallcache_vdb_decode", "background_read")
+    reader = cache_reader(obj, "vdb", "background_read")
     reader.parm("file").set("$HIP/background-check/test.$F4.fvdb")
     hou.setFrame(48)
     compare(geometry(source), geometry(reader))

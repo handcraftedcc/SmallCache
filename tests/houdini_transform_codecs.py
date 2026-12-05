@@ -8,7 +8,7 @@ import time
 
 import hou
 
-from houdini_roundtrip import compare, geometry, press_save, verify
+from houdini_roundtrip import cache_reader, compare, geometry, press_save, verify
 
 
 MODES = (
@@ -86,14 +86,14 @@ def main():
     source.parm("file").set(f"$HIP/{source_path}/TestVolume_v1.$F4.vdb")
     writers, readers = {}, {}
     for key, _, mode, setting in MODES:
-        writer = obj.createNode("smallcache_vdb_encode", f"write_{key}")
+        writer = obj.createNode("smallcache_vdb", f"write_{key}")
         writer.setInput(0, source)
         writer.parm("codec").set(mode)
         if setting:
             writer.parm(setting[0]).set(setting[1])
         file = f"$HIP/codec-cache/{key}.$F4.fvdb"
         writer.parm("file").set(file)
-        reader = obj.createNode("smallcache_vdb_decode", key)
+        reader = cache_reader(obj, "vdb", key)
         reader.parm("file").set(file)
         writers[key], readers[key] = writer, reader
     verify(writers["balanced"].parm("codec").menuItems() ==
@@ -114,7 +114,7 @@ def main():
                 path = output / f"codec-cache/{key}.{frame:04d}.fvdb"
                 with path.open("rb") as cache:
                     header = cache.read(8)
-                verify(header == b"FVDB\x01\x00" + bytes((int(mode != 0), 0)),
+                verify(header == b"FVDB\x01\x00\x00\x00",
                        f"{key}: wrong FVDB file version")
                 rows.writerow((key, frame, path.stat().st_size, save_ms, round(load_ms, 3),
                                counts["density"], counts["vel"]))

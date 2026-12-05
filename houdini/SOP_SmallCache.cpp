@@ -28,7 +28,6 @@ using fastvdb::Quality;
 using fastvdb::Codec;
 using fastvdb::SecondaryCompression;
 namespace fs = std::filesystem;
-enum class Mode { Cache, Read, Write };
 enum class Family { VDB, Geo };
 
 std::u8string lowerExtension(const fs::path& path)
@@ -57,15 +56,15 @@ constexpr auto geoFileParms = R"DS(
     parm {
         name "file" label "Cache File" type file
         default { "$HIP/cache/$OS.$F4.fcache" }
-        parmtag { "filechooser_pattern" "*.fcache *.scgeo-probe" }
+        parmtag { "filechooser_pattern" "*.fcache" }
         parmtag { "filechooser_mode" "read_and_write" }
     }
 )DS";
 
 constexpr auto experimentalGeoParm = R"DS(
     parm {
-        name "experimentalprototype" label "Experimental Geometry" type toggle default { "0" }
-        help "Use experimental compression when saving polygon meshes and point clouds. Load from Disk also accepts earlier .scgeo-probe files."
+        name "experimental" label "Experimental Geometry" type toggle default { "0" }
+        help "Use experimental compression when saving polygon meshes and point clouds."
     }
 )DS";
 
@@ -144,20 +143,6 @@ constexpr auto vdbCompressionParms = R"DS(
     group {
         name "compression" label "Compression Settings"
         parm {
-            name "codec" label "Codec" type ordinal default { "0" }
-            menu { "quantization" "Quantization" "zfp_rate" "ZFP (Fixed Rate)"
-                   "zfp_accuracy" "ZFP (Fixed Accuracy)" "wavelet" "Haar Wavelet" }
-        }
-        parm {
-            name "zfp_rate" label "ZFP Rate (Bits/Voxel)" type float default { "4" }
-            range { 1! 32! }
-            hidewhen "{ codec != 1 }"
-        }
-        parm {
-            name "zfp_accuracy" label "ZFP Absolute Error" type float default { "0.001" }
-            hidewhen "{ codec != 2 }"
-        }
-        parm {
             name "preset" label "Compression Preset" type ordinal default { "1" }
             menu {
                 "high" "High Fidelity"
@@ -166,20 +151,36 @@ constexpr auto vdbCompressionParms = R"DS(
                 "lossless" "Lossless"
                 "custom" "Custom"
             }
-            hidewhen "{ codec == 1 } { codec == 2 }"
+            disablewhen "{ codec == zfp_rate } { codec == zfp_accuracy }"
+            help "Choosing a preset fills in Precision, Absolute Error, and Relative Error. Editing any of those settings switches the preset to Custom. ZFP codecs use their own rate or accuracy instead."
+        }
+        parm {
+            name "codec" label "Codec" type ordinal default { "0" }
+            menu { "quantization" "Quantization" "zfp_rate" "ZFP (Fixed Rate)"
+                   "zfp_accuracy" "ZFP (Fixed Accuracy)" "wavelet" "Haar Wavelet" }
+        }
+        parm {
+            name "zfp_rate" label "ZFP Rate (Bits/Voxel)" type float default { "4" }
+            range { 1! 32! }
+            hidewhen "{ codec != zfp_rate }"
+        }
+        parm {
+            name "zfp_accuracy" label "ZFP Absolute Error" type float default { "0.001" }
+            hidewhen "{ codec != zfp_accuracy }"
         }
         parm {
             name "precision" label "Precision" type ordinal default { "0" }
             menu { "adaptive" "Adaptive" "q4" "4 bit" "q8" "8 bit" "q16" "16 bit" "raw" "Lossless" }
-            hidewhen "{ preset != 4 } { codec != 0 }"
+            hidewhen "{ codec == zfp_rate } { codec == zfp_accuracy }"
+            help "Adaptive picks the bit depth per block from the error tolerances. Haar Wavelet supports Adaptive and Lossless."
         }
         parm {
             name "absolute" label "Absolute Error" type float default { "0.000001" }
-            hidewhen "{ preset != 4 } { codec == 1 } { codec == 2 } { codec == 0 precision != 0 }"
+            hidewhen "{ codec == zfp_rate } { codec == zfp_accuracy } { precision == raw } { codec == quantization precision != adaptive }"
         }
         parm {
             name "relative" label "Relative Error" type float default { "0.003" }
-            hidewhen "{ preset != 4 } { codec == 1 } { codec == 2 } { codec == 0 precision != 0 }"
+            hidewhen "{ codec == zfp_rate } { codec == zfp_accuracy } { precision == raw } { codec == quantization precision != adaptive }"
         }
         parm {
             name "secondary" label "Secondary Compression" type ordinal default { "1" }
@@ -212,37 +213,39 @@ constexpr auto geoCompressionParms = R"DS(
                 "preview" "Preview"
                 "custom" "Custom"
             }
-            help "Lossless preserves numeric values. Position limits in Houdini units are Fast and Balanced 0.001, Production 0.0001, Compact 0.005, and Preview 0.025."
+            help "Choosing a preset fills in the settings below. Editing any of those settings switches the preset to Custom."
         }
         parm {
-            name "overridepositionerror" label "Set Position Error" type toggle default { "0" }
-            hidewhen "{ preset == lossless } { preset == custom }"
-            help "Set a maximum position error for this preset. Enter zero to keep positions exact."
-        }
-        parm {
-            name "positionerror" label "Max Position Error (Houdini Units)" type float default { "0.0001" }
+            name "positionerror" label "Max Position Error (Houdini Units)" type float default { "0" }
             range { 0! 0.01 }
-            hidewhen "{ preset == lossless } { preset != custom overridepositionerror == 0 }"
             help "Maximum Euclidean distance between each original and reconstructed float32 point position. Zero keeps positions exact."
         }
         parm {
-            name "attributepattern" label "Quantize Attributes" type string default { "" }
-            hidewhen "{ preset == lossless }"
-            help "Optional Houdini wildcard patterns for Float32 attributes. Use Attribute Overrides to give a match its own error limit or keep it exact."
-        }
-        parm {
-            name "attributeerror" label "Max Attribute Component Error" type float default { "0.0001" }
+            name "attributeerror" label "Max Attribute Component Error" type float default { "0" }
             range { 0! 0.01 }
-            hidewhen "{ preset != custom }"
+            help "Default absolute error for attributes matched by Quantize Attributes. Zero keeps them exact."
         }
         parm {
             name "secondary" label "Secondary Compression" type ordinal default { "1" }
-            menu { "lz4" "LZ4" "zstd" "Zstandard" "none" "None" }
-            hidewhen "{ preset != custom }"
+            menu { "lz4" "LZ4" "zstd" "Zstandard" "none" "None" "rans" "Entropy (rANS)" }
+            help "LZ4 saves and loads fastest. Zstandard gives smaller files. Entropy (rANS) keeps the smaller of rANS and Zstandard per chunk."
+        }
+        parm {
+            name "zstdlevel" label "Zstandard Level" type integer default { "5" }
+            range { 1! 9! }
+            hidewhen "{ secondary == lz4 } { secondary == none }"
+            help "Zstandard effort, also used by Entropy (rANS). 1 is fastest, 9 gives the smallest files but saves much more slowly. Loading speed is about the same at every level."
+        }
+        parm {
+            name "attributepattern" label "Quantize Attributes" type string default { "" }
+            help "Optional Houdini wildcard patterns for Float32 and Float16 attributes that use Max Attribute Component Error. Use Attribute Overrides to give a match its own error limit or keep it exact."
+        }
+        parm {
+            name "excludeattributes" label "Exclude Attributes" type string default { "" }
+            help "Optional Houdini wildcard patterns for attributes of any owner to leave out of the cache, such as solver profiling data (for example paradigm_profile). Point P is always kept."
         }
         multiparm {
             name "attributeoverrides" label "Attribute Overrides" default 0
-            hidewhen "{ preset == lossless }"
             parm {
                 name "attributeowner#" label "Owner" type ordinal default { "0" }
                 menu { "any" "Any" "point" "Point" "vertex" "Vertex" "primitive" "Primitive" "detail" "Detail" }
@@ -295,13 +298,13 @@ bool matches(const std::string& name, const UT_StringHolder& pattern)
 
 class SmallCacheSop final : public SOP_Node {
 public:
-    SmallCacheSop(OP_Network* network, const char* name, OP_Operator* op, Family family, Mode mode)
-        : SOP_Node(network, name, op), family(family), mode(mode) {}
+    SmallCacheSop(OP_Network* network, const char* name, OP_Operator* op, Family family)
+        : SOP_Node(network, name, op), family(family) {}
 
-    template<Family family, Mode mode>
+    template<Family family>
     static OP_Node* create(OP_Network* network, const char* name, OP_Operator* op)
     {
-        return new SmallCacheSop(network, name, op, family, mode);
+        return new SmallCacheSop(network, name, op, family);
     }
 
     static int saveButton(void* data, int, fpreal64 time, const PRM_Template*)
@@ -330,8 +333,7 @@ protected:
     OP_ERROR cookMySop(OP_Context& context) override
     {
         const auto time = context.getTime();
-        if (mode == Mode::Write || (mode == Mode::Cache &&
-            (!evalInt("loadfromdisk", 0, time) || evalInt("background_frameonly", 0, time)))) {
+        if (!evalInt("loadfromdisk", 0, time) || evalInt("background_frameonly", 0, time)) {
             if (getInput(0)) {
                 OP_AutoLockInputs inputs(this);
                 if (inputs.lock(context) >= UT_ERROR_ABORT) return error();
@@ -347,10 +349,7 @@ protected:
                 if (interrupt.wasInterrupted()) throw std::runtime_error("SmallCache load interrupted");
             };
             if (family == Family::Geo) {
-                const bool experimental = evalInt("experimentalprototype", 0, time) != 0;
-                const auto path = cachePath(time, experimental);
-                if (lowerExtension(path) == u8".scgeo-probe") smallcache::loadExperimentalGeo(path, *gdp, check);
-                else smallcache::loadGeo(path, *gdp, check);
+                smallcache::loadGeo(cachePath(time), *gdp, check);
             } else {
                 loadVdb(cachePath(time), time, check);
             }
@@ -381,47 +380,105 @@ private:
         return value;
     }
 
-    fs::path cachePath(fpreal time, bool allowPrototypeImport = false)
+    fs::path cachePath(fpreal time)
     {
         const auto value = text("file", time);
         auto path = fs::path(std::u8string_view(reinterpret_cast<const char8_t*>(value.c_str())));
-        const auto extension = lowerExtension(path);
-        if (allowPrototypeImport && extension == u8".scgeo-probe") return path;
         const auto expected = family == Family::VDB ? u8".fvdb" : u8".fcache";
-        if (extension != expected) {
-            throw std::runtime_error(std::string("Cache File must end in ") + cacheExtension() +
-                                     (allowPrototypeImport ? " or .scgeo-probe" : ""));
+        if (lowerExtension(path) != expected) {
+            throw std::runtime_error(std::string("Cache File must end in ") + cacheExtension());
         }
         return path;
     }
 
     const char* cacheExtension() const { return family == Family::VDB ? ".fvdb" : ".fcache"; }
 
-    smallcache::GeoSettings geoCompression(fpreal time, smallcache::GeoPreset preset)
+    static constexpr exint customPreset = static_cast<exint>(smallcache::GeoPreset::Custom);
+
+    static exint secondaryIndex(SecondaryCompression compression)
     {
-        auto settings = smallcache::geoSettings(preset);
-        settings.experimental = evalInt("experimentalprototype", 0, time) != 0;
-        if (preset != smallcache::GeoPreset::Lossless &&
-            (preset == smallcache::GeoPreset::Custom || evalInt("overridepositionerror", 0, time))) {
-            settings.positionError = evalFloat("positionerror", 0, time);
+        switch (compression) {
+        case SecondaryCompression::LZ4: return 0;
+        case SecondaryCompression::Zstandard: return 1;
+        case SecondaryCompression::None: return 2;
+        case SecondaryCompression::Rans: return 3;
         }
-        if (preset == smallcache::GeoPreset::Custom) {
-            settings.attributeError = evalFloat("attributeerror", 0, time);
-            switch (evalInt("secondary", 0, time)) {
-            case 0: settings.compression = SecondaryCompression::LZ4; break;
-            case 1: settings.compression = SecondaryCompression::Zstandard; break;
-            case 2: settings.compression = SecondaryCompression::None; break;
-            default: throw std::runtime_error("Invalid SmallCache Geo secondary compression");
+        throw std::runtime_error("Invalid SmallCache Geo secondary compression");
+    }
+
+    smallcache::GeoPreset geoPreset(fpreal time)
+    {
+        const auto preset = evalInt("preset", 0, time);
+        if (preset < 0 || preset > customPreset) throw std::runtime_error("Invalid SmallCache Geo compression preset");
+        return static_cast<smallcache::GeoPreset>(preset);
+    }
+
+    SecondaryCompression geoSecondary(fpreal time)
+    {
+        switch (evalInt("secondary", 0, time)) {
+        case 0: return SecondaryCompression::LZ4;
+        case 1: return SecondaryCompression::Zstandard;
+        case 2: return SecondaryCompression::None;
+        case 3: return SecondaryCompression::Rans;
+        default: throw std::runtime_error("Invalid SmallCache Geo secondary compression");
+        }
+    }
+
+    void writeGeoSettings(const smallcache::GeoSettings& settings, fpreal time)
+    {
+        setFloat("positionerror", 0, time, settings.positionError);
+        setFloat("attributeerror", 0, time, settings.attributeError);
+        setInt("secondary", 0, time, secondaryIndex(settings.compression));
+    }
+
+public:
+    static int geoPresetChanged(void* data, int, fpreal64 time, const PRM_Template*)
+    {
+        auto& self = *static_cast<SmallCacheSop*>(data);
+        try {
+            const auto preset = self.geoPreset(time);
+            if (preset != smallcache::GeoPreset::Custom) self.writeGeoSettings(smallcache::geoSettings(preset), time);
+        } catch (const std::exception& error) {
+            self.addError(SOP_MESSAGE, error.what());
+        }
+        return 1;
+    }
+
+    static int geoValueChanged(void* data, int, fpreal64 time, const PRM_Template*)
+    {
+        auto& self = *static_cast<SmallCacheSop*>(data);
+        try {
+            const auto preset = self.geoPreset(time);
+            if (preset == smallcache::GeoPreset::Custom) return 1;
+            const auto expected = smallcache::geoSettings(preset);
+            const auto same = [](double a, double b) { return std::abs(a - b) <= 1e-12 * std::max(1.0, std::abs(b)); };
+            if (!same(self.evalFloat("positionerror", 0, time), expected.positionError) ||
+                !same(self.evalFloat("attributeerror", 0, time), expected.attributeError) ||
+                self.evalInt("secondary", 0, time) != secondaryIndex(expected.compression)) {
+                self.setInt("preset", 0, time, customPreset);
             }
+        } catch (const std::exception& error) {
+            self.addError(SOP_MESSAGE, error.what());
         }
+        return 1;
+    }
+
+private:
+    smallcache::GeoSettings geoCompression(fpreal time)
+    {
+        smallcache::GeoSettings settings;
+        settings.positionError = evalFloat("positionerror", 0, time);
+        settings.attributeError = evalFloat("attributeerror", 0, time);
+        settings.compression = geoSecondary(time);
+        settings.experimental = evalInt("experimental", 0, time) != 0;
+        settings.zstdLevel = static_cast<int>(std::clamp<exint>(evalInt("zstdlevel", 0, time), 1, 9));
         return settings;
     }
 
-    smallcache::GeoAttributes geoAttributes(fpreal time, smallcache::GeoPreset preset)
+    smallcache::GeoAttributes geoAttributes(fpreal time)
     {
         using smallcache::AttributeOwner;
-        if (preset == smallcache::GeoPreset::Lossless) return {};
-        smallcache::GeoAttributes attributes{text("attributepattern", time), {}};
+        smallcache::GeoAttributes attributes{text("attributepattern", time), {}, text("excludeattributes", time)};
         const auto count = evalInt("attributeoverrides", 0, time);
         for (exint index = 1; index <= count; ++index) {
             const auto suffix = std::to_string(index);
@@ -451,7 +508,7 @@ private:
         const auto codec = evalInt("codec", 0, time);
         switch (codec) {
         case 0: case 3:
-            settings.quality = presetQuality(time, codec == 0);
+            settings.quality = vdbQuality(time, codec == 0);
             settings.quality.codec = codec == 0 ? Codec::Quantization : Codec::Wavelet;
             break;
         case 1:
@@ -497,20 +554,81 @@ private:
         return settings;
     }
 
-    Quality presetQuality(fpreal time, bool quantized)
+    static constexpr exint vdbCustomPreset = 4;
+
+    static exint precisionIndex(Precision value)
     {
-        switch (evalInt("preset", 0, time)) {
+        switch (value) {
+        case Precision::Adaptive: return 0;
+        case Precision::Q4: return 1;
+        case Precision::Q8: return 2;
+        case Precision::Q16: return 3;
+        case Precision::Raw: return 4;
+        }
+        throw std::runtime_error("Invalid SmallCache VDB precision");
+    }
+
+    // Values of the High Fidelity, Balanced, Compact, and Lossless presets.
+    static Quality vdbPresetQuality(exint preset)
+    {
+        switch (preset) {
         case 0: return {Precision::Adaptive, 0.0000001f, 0.0003f};
         case 1: return {};
         case 2: return {Precision::Adaptive, 0.00001f, 0.015f};
         case 3: return {Precision::Raw, 0, 0};
-        case 4:
-            return {quantized ? precision(evalInt("precision", 0, time)) : Precision::Adaptive,
-                    float(evalFloat("absolute", 0, time)), float(evalFloat("relative", 0, time))};
         default: throw std::runtime_error("Invalid SmallCache VDB compression preset");
         }
     }
 
+    // Haar Wavelet supports Adaptive and Lossless precision; fixed bit depths use Adaptive.
+    Quality vdbQuality(fpreal time, bool quantized)
+    {
+        auto mode = precision(evalInt("precision", 0, time));
+        if (!quantized && mode != Precision::Raw) mode = Precision::Adaptive;
+        return {mode, float(evalFloat("absolute", 0, time)), float(evalFloat("relative", 0, time))};
+    }
+
+    void writeVdbQuality(const Quality& quality, fpreal time)
+    {
+        setInt("precision", 0, time, precisionIndex(quality.precision));
+        setFloat("absolute", 0, time, quality.absoluteError);
+        setFloat("relative", 0, time, quality.relativeError);
+    }
+
+public:
+    static int vdbPresetChanged(void* data, int, fpreal64 time, const PRM_Template*)
+    {
+        auto& self = *static_cast<SmallCacheSop*>(data);
+        try {
+            const auto preset = self.evalInt("preset", 0, time);
+            if (preset != vdbCustomPreset) self.writeVdbQuality(vdbPresetQuality(preset), time);
+        } catch (const std::exception& error) {
+            self.addError(SOP_MESSAGE, error.what());
+        }
+        return 1;
+    }
+
+    static int vdbValueChanged(void* data, int, fpreal64 time, const PRM_Template*)
+    {
+        auto& self = *static_cast<SmallCacheSop*>(data);
+        try {
+            const auto preset = self.evalInt("preset", 0, time);
+            if (preset == vdbCustomPreset) return 1;
+            const auto expected = vdbPresetQuality(preset);
+            const auto same = [](double a, double b) { return std::abs(a - b) <= 1e-6 * std::max(1e-12, std::abs(b)); };
+            const bool raw = expected.precision == Precision::Raw;
+            if (self.evalInt("precision", 0, time) != precisionIndex(expected.precision) ||
+                (!raw && (!same(self.evalFloat("absolute", 0, time), expected.absoluteError) ||
+                          !same(self.evalFloat("relative", 0, time), expected.relativeError)))) {
+                self.setInt("preset", 0, time, vdbCustomPreset);
+            }
+        } catch (const std::exception& error) {
+            self.addError(SOP_MESSAGE, error.what());
+        }
+        return 1;
+    }
+
+private:
     void save(fpreal time, std::size_t& written)
     {
         if (evalInt("background_active", 0, time)) {
@@ -564,16 +682,15 @@ private:
             const auto* detail = lock.getGdp();
             if (!detail || source->error() >= UT_ERROR_ABORT) throw std::runtime_error("Could not cook cache input");
             if (family == Family::Geo) {
-                const auto preset = static_cast<smallcache::GeoPreset>(evalInt("preset", 0, frameTime));
-                smallcache::saveGeo(path, *detail, geoCompression(frameTime, preset),
-                                    geoAttributes(frameTime, preset), check);
+                smallcache::saveGeo(path, *detail, geoCompression(frameTime),
+                                    geoAttributes(frameTime), check);
             } else {
                 saveVdb(path, *detail, frameTime, check);
             }
             ++written;
             cachedCurrentFrame |= std::abs(frameTime - time) < 1e-9;
         }
-        if (mode == Mode::Cache && cachedCurrentFrame && !backgroundFrame) {
+        if (cachedCurrentFrame && !backgroundFrame) {
             setInt("loadfromdisk", 0, time, 1);
             forceRecook();
         }
@@ -604,38 +721,40 @@ private:
     }
 
     Family family;
-    Mode mode;
 };
 
-template<Family family, Mode mode>
-void registerNode(OP_OperatorTable* table, const char* type, const char* name, unsigned minInputs,
-                  unsigned maxInputs)
+template<Family family>
+void registerNode(OP_OperatorTable* table, const char* type, const char* name)
 {
-    static const std::string ds = std::string("{ name parameters\n") +
-        (mode == Mode::Cache ? loadParm : "") + (mode != Mode::Write ? reloadParm : "") +
+    static const std::string ds = std::string("{ name parameters\n") + loadParm + reloadParm +
         (family == Family::Geo ? experimentalGeoParm : "") +
-        (family == Family::VDB ? vdbFileParms : geoFileParms) +
-        (mode == Mode::Read ? "" : saveParms) +
-        (mode == Mode::Read ? "" : family == Family::VDB ? vdbCompressionParms : geoCompressionParms) + "}";
+        (family == Family::VDB ? vdbFileParms : geoFileParms) + saveParms +
+        (family == Family::VDB ? vdbCompressionParms : geoCompressionParms) + "}";
     static PRM_TemplateBuilder builder(UT_StringHolder(type), ds.c_str());
     if (builder.justBuilt()) {
-        if constexpr (mode != Mode::Write) builder.setCallback("reload", SmallCacheSop::reloadButton);
-        if constexpr (mode != Mode::Read) {
-            builder.setCallback("save", SmallCacheSop::saveButton);
-            builder.setNoCook("status", true);
-            builder.setNoCook("background_status", true);
-            builder.setNoCook("background_active", true);
-            builder.setNoCook("background_resumable", true);
-            builder.setNoCook("background_frameonly", true);
+        builder.setCallback("reload", SmallCacheSop::reloadButton);
+        builder.setCallback("save", SmallCacheSop::saveButton);
+        builder.setNoCook("status", true);
+        builder.setNoCook("background_status", true);
+        builder.setNoCook("background_active", true);
+        builder.setNoCook("background_resumable", true);
+        builder.setNoCook("background_frameonly", true);
+        if constexpr (family == Family::VDB) {
+            builder.setCallback("preset", SmallCacheSop::vdbPresetChanged);
+            builder.setCallback("precision", SmallCacheSop::vdbValueChanged);
+            builder.setCallback("absolute", SmallCacheSop::vdbValueChanged);
+            builder.setCallback("relative", SmallCacheSop::vdbValueChanged);
+        } else {
+            builder.setCallback("preset", SmallCacheSop::geoPresetChanged);
+            builder.setCallback("positionerror", SmallCacheSop::geoValueChanged);
+            builder.setCallback("attributeerror", SmallCacheSop::geoValueChanged);
+            builder.setCallback("secondary", SmallCacheSop::geoValueChanged);
         }
     }
-    auto* op = new OP_Operator(type, name, SmallCacheSop::create<family, mode>, builder.templates(),
-                               minInputs, maxInputs, nullptr,
-                               mode == Mode::Read ? OP_FLAG_GENERATOR : 0);
+    auto* op = new OP_Operator(type, name, SmallCacheSop::create<family>, builder.templates(), 0u, 1u);
     op->setOpTabSubMenuPath(family == Family::VDB ? "SmallCache/VDB" : "SmallCache/Geo");
     op->setIconName(family == Family::VDB ? "SOP_vdb" : "SOP_filecache");
     table->addOperator(op);
-    if constexpr (mode != Mode::Cache) table->addOpHidden(type);
 }
 
 } // namespace
@@ -643,13 +762,6 @@ void registerNode(OP_OperatorTable* table, const char* type, const char* name, u
 void newSopOperator(OP_OperatorTable* table)
 {
     openvdb::initialize();
-    registerNode<Family::VDB, Mode::Cache>(table, "smallcache_vdb", "SmallCache VDB", 0, 1);
-    registerNode<Family::VDB, Mode::Write>(table, "smallcache_vdb_encode", "SmallCache VDB Encode", 1, 1);
-    registerNode<Family::VDB, Mode::Read>(table, "smallcache_vdb_decode", "SmallCache VDB Decode", 0, 0);
-    registerNode<Family::Geo, Mode::Cache>(table, "smallcache_geo", "SmallCache Geo", 0, 1);
-    registerNode<Family::Geo, Mode::Write>(table, "smallcache_geo_encode", "SmallCache Geo Encode", 1, 1);
-    registerNode<Family::Geo, Mode::Read>(table, "smallcache_geo_decode", "SmallCache Geo Decode", 0, 0);
-    table->setOpAlias("smallcache_vdb", "fastvdb_filecache");
-    table->setOpAlias("smallcache_vdb_encode", "fastvdb_write");
-    table->setOpAlias("smallcache_vdb_decode", "fastvdb_read");
+    registerNode<Family::VDB>(table, "smallcache_vdb", "SmallCache VDB");
+    registerNode<Family::Geo>(table, "smallcache_geo", "SmallCache Geo");
 }

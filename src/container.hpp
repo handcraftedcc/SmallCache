@@ -11,10 +11,16 @@ namespace fastvdb {
 enum class ContainerKind : std::uint8_t { VDB, Geometry };
 enum class ChunkKind : std::uint8_t {
     Metadata = 1, Tiles = 2, Leaves = 3, Native = 4, FloatTuples = 5, VertexOrder = 6,
-    Connectivity = 7, PointOrder = 8, Positions = 9, PointUV = 10, SeamCorners = 11, SeamUV = 12
+    PointOrder = 8, Positions = 9, PointUV = 10, SeamCorners = 11, SeamUV = 12,
+    // Kinds 8-19 belong to the experimental layout stream (geometry_layout.cpp); kinds 20-29
+    // belong to numeric attribute streams (geometry.cpp). Add new kinds in these ranges.
+    ConnectivityDelta = 13, PolygonSizes = 14, TopologyStart = 15, TopologySymbols = 16,
+    TopologyExplicit = 17, TopologyNewPoints = 18,
+    IntTuples = 20,
 };
-constexpr std::uint16_t zstandardMinorVersion = 2;
-constexpr std::uint16_t geometryLayoutMinorVersion = 1;
+// Both containers are format version 1.0.
+constexpr std::uint16_t formatMajorVersion = 1;
+constexpr std::uint16_t formatMinorVersion = 0;
 constexpr std::uint8_t geometryLayoutStream = 6;
 
 struct Chunk {
@@ -41,8 +47,7 @@ Bytes unpack(Chunk chunk, ReadProfile::Duration* checksumTime = nullptr,
 
 class Writer {
 public:
-    explicit Writer(const std::filesystem::path& path, std::uint16_t minorVersion = 0,
-                    ContainerKind kind = ContainerKind::VDB);
+    explicit Writer(const std::filesystem::path& path, ContainerKind kind = ContainerKind::VDB);
     ~Writer();
     void beginStream(std::string name, std::uint8_t components);
     void write(const Chunk& chunk);
@@ -52,7 +57,6 @@ private:
     std::filesystem::path destination, scratch, temporary;
     std::ofstream stream;
     std::vector<StreamEntry> entries;
-    std::uint16_t minorVersion;
     ContainerKind kind;
 };
 
@@ -60,7 +64,6 @@ class Reader {
 public:
     explicit Reader(const std::filesystem::path& path, ContainerKind kind = ContainerKind::VDB);
     const std::vector<StreamEntry>& streams() const { return entries; }
-    bool hasSpatialModes() const { return minorVersion >= 1; }
     void beginStream(const StreamEntry& entry);
     bool more() const { return remaining != 0; }
     Chunk read(ReadProfile* profile = nullptr);
@@ -69,7 +72,6 @@ private:
     std::ifstream stream;
     std::vector<StreamEntry> entries;
     std::uint64_t remaining = 0;
-    std::uint16_t minorVersion = 0;
     ContainerKind kind;
 };
 

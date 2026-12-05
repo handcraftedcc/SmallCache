@@ -9,9 +9,7 @@
 #include <iostream>
 #include <random>
 
-#ifdef SMALLCACHE_CLI
 #include "geometry.hpp"
-#endif
 #ifdef SMALLCACHE_HDK
 #include <UT/UT_Main.h>
 #endif
@@ -55,10 +53,6 @@ EncodeSettings parseSettings(int argc, char** argv, int start)
     bool fixedBits = false, rate = false, accuracy = false, adaptiveError = false;
     for (int i = start; i < argc; ++i) {
         const std::string_view option(argv[i]);
-        if (option == "--no-lz4") {
-            settings.secondaryCompression = SecondaryCompression::None;
-            continue;
-        }
         if (++i >= argc) throw std::invalid_argument("Missing value for " + std::string(option));
         const std::string value(argv[i]);
         if (option == "--codec") {
@@ -252,7 +246,6 @@ int main(int argc, char** argv)
 #endif
 {
     try {
-#ifdef SMALLCACHE_CLI
         const std::string_view family = argc > 1 ? argv[1] : "";
         if (family == "geo") return geoCommand(argc - 1, argv + 1);
         if (family == "vdb") {
@@ -263,9 +256,6 @@ int main(int argc, char** argv)
             return family == "--help" ? 0 : 2;
         }
         constexpr auto tool = "smallcache vdb";
-#else
-        constexpr auto tool = "fvdb";
-#endif
         openvdb::initialize();
         const std::string_view command = argc > 1 ? argv[1] : "";
         if (command == "info" && argc == 3) {
@@ -294,8 +284,7 @@ int main(int argc, char** argv)
                          "  --codec quantization [--bits adaptive|4|8|16|32] [--abs error] [--rel error]\n"
                          "  --codec zfp [--rate bits | --accuracy error]\n"
                          "  --codec wavelet [--abs error] [--rel error]\n"
-                         "  --secondary none|lz4|zstd (default: lz4)\n"
-                         "  --no-lz4 (alias for --secondary none)\n";
+                         "  --secondary none|lz4|zstd (default: lz4)\n";
             return command == "--help" ? 0 : 2;
         }
     } catch (const std::exception& error) {

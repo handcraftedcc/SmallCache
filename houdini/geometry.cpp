@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <type_traits>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -34,6 +36,54 @@ const GA_AIFTuple* floatTuple(const GA_Attribute* attribute)
     if (!GA_ATINumeric::isType(attribute)) return nullptr;
     const auto* tuple = attribute->getAIFTuple();
     return tuple && tuple->getStorage(attribute) == GA_STORE_REAL32 ? tuple : nullptr;
+}
+
+// Any plain numeric attribute the numeric codec can carry (Float32/Float16 lossy-capable, integers lossless).
+const GA_AIFTuple* numericTuple(const GA_Attribute* attribute, AttributeStorage& storage)
+{
+    if (!attribute || !GA_ATINumeric::isType(attribute)) return nullptr;
+    const auto* tuple = attribute->getAIFTuple();
+    if (!tuple) return nullptr;
+    switch (tuple->getStorage(attribute)) {
+    case GA_STORE_REAL32: storage = AttributeStorage::Float32; break;
+    case GA_STORE_REAL16: storage = AttributeStorage::Float16; break;
+    case GA_STORE_INT8: storage = AttributeStorage::Int8; break;
+    case GA_STORE_UINT8: storage = AttributeStorage::UInt8; break;
+    case GA_STORE_INT16: storage = AttributeStorage::Int16; break;
+    case GA_STORE_INT32: storage = AttributeStorage::Int32; break;
+    case GA_STORE_INT64: storage = AttributeStorage::Int64; break;
+    default: return nullptr;
+    }
+    return tuple;
+}
+
+// Exact fp16 <-> fp32 bit conversions. narrowHalf expects a value that is exactly representable.
+float halfBitsToFloat(std::uint16_t half)
+{
+    const std::uint32_t sign = (std::uint32_t(half) & 0x8000u) << 16;
+    const std::uint32_t exponent = (half >> 10) & 0x1fu;
+    const std::uint32_t mantissa = half & 0x3ffu;
+    if (exponent == 0) {
+        const float magnitude = std::ldexp(float(mantissa), -24);
+        return std::bit_cast<float>(std::bit_cast<std::uint32_t>(magnitude) | sign);
+    }
+    if (exponent == 31) return std::bit_cast<float>(sign | 0x7f800000u | (mantissa << 13));
+    return std::bit_cast<float>(sign | ((exponent + 112) << 23) | (mantissa << 13));
+}
+
+std::uint16_t narrowHalf(float value)
+{
+    const auto x = std::bit_cast<std::uint32_t>(value);
+    const std::uint32_t sign = (x >> 16) & 0x8000u;
+    const std::uint32_t exponent = (x >> 23) & 0xffu;
+    const std::uint32_t mantissa = x & 0x7fffffu;
+    if (exponent == 255) {
+        const auto payload = mantissa >> 13;
+        return static_cast<std::uint16_t>(sign | 0x7c00u | (mantissa && !payload ? 0x200u : payload));
+    }
+    if (exponent >= 113) return static_cast<std::uint16_t>(sign | ((exponent - 112) << 10) | (mantissa >> 13));
+    if (exponent < 102) return static_cast<std::uint16_t>(sign);
+    return static_cast<std::uint16_t>(sign | ((mantissa | 0x800000u) >> (126 - exponent)));
 }
 
 GA_Range elementRange(const GA_IndexMap& map, std::uint64_t offset, std::size_t count)
@@ -78,6 +128,116 @@ void writeFloatRange(GA_Attribute* attr, const GA_IndexMap& map, int width,
         const auto size = std::size_t(end - begin) * width;
         std::memcpy(data + std::size_t(GAgetPageOff(begin)) * width, values.data(), size * sizeof(float));
         values = values.subspan(size);
+    }
+}
+
+// Raw page access for any element type T; values is a width-interleaved buffer of T-sized elements.
+template <class T>
+void readPages(const GA_Attribute* attr, const GA_IndexMap& map, int width, std::uint64_t offset,
+               std::size_t tuples, T* values)
+{
+    static_assert(std::is_trivially_copyable_v<T>);
+    const auto range = elementRange(map, offset, tuples);
+    const auto& pages = GA_ATINumeric::cast(attr)->getData().castType<T>();
+    GA_Offset begin, end;
+    for (GA_Iterator elements(range); elements.blockAdvance(begin, end);) {
+        const auto page = GAgetPageNum(begin);
+        const auto* data = pages.getPageData(page);
+        const auto size = std::size_t(end - begin) * width;
+        if (!data) {
+            std::memset(static_cast<void*>(values), 0, size * sizeof(T));
+        } else if (pages.isPageConstant(page)) {
+            for (std::size_t i = 0; i < size; i += width) std::memcpy(static_cast<void*>(values + i), data, width * sizeof(T));
+        } else {
+            std::memcpy(static_cast<void*>(values), data + std::size_t(GAgetPageOff(begin)) * width, size * sizeof(T));
+        }
+        values += size;
+    }
+}
+
+template <class T>
+void writePages(GA_Attribute* attr, const GA_IndexMap& map, int width, std::uint64_t offset,
+                std::size_t tuples, const T* values)
+{
+    const auto range = elementRange(map, offset, tuples);
+    auto& pages = GA_ATINumeric::cast(attr)->getData().castType<T>();
+    GA_Offset begin, end;
+    for (GA_Iterator elements(range); elements.blockAdvance(begin, end);) {
+        auto* data = pages.hardenPage(GAgetPageNum(begin));
+        const auto size = std::size_t(end - begin) * width;
+        std::memcpy(static_cast<void*>(data + std::size_t(GAgetPageOff(begin)) * width), values, size * sizeof(T));
+        values += size;
+    }
+}
+
+// Float32 and Float16 attributes exchange Float32 values; Float16 uses the raw bits so no
+// Houdini rounding or classification is involved (the decoder emits exactly representable values).
+void readStreamFloats(const GA_Attribute* attr, const GA_IndexMap& map, int width, AttributeStorage storage,
+                      std::uint64_t offset, std::span<float> values)
+{
+    if (storage == AttributeStorage::Float32) {
+        readFloatRange(attr, map, width, offset, values);
+        return;
+    }
+    static_assert(sizeof(fpreal16) == 2);
+    std::vector<std::uint16_t> bits(values.size());
+    readPages<fpreal16>(attr, map, width, offset, values.size() / width, reinterpret_cast<fpreal16*>(bits.data()));
+    std::ranges::transform(bits, values.begin(), halfBitsToFloat);
+}
+
+void writeStreamFloats(GA_Attribute* attr, const GA_IndexMap& map, int width, AttributeStorage storage,
+                       std::uint64_t offset, std::span<const float> values)
+{
+    if (storage == AttributeStorage::Float32) {
+        writeFloatRange(attr, map, width, offset, values);
+        return;
+    }
+    std::vector<std::uint16_t> bits(values.size());
+    std::ranges::transform(values, bits.begin(), narrowHalf);
+    writePages<fpreal16>(attr, map, width, offset, values.size() / width, reinterpret_cast<const fpreal16*>(bits.data()));
+}
+
+template <class T>
+void readIntPages(const GA_Attribute* attr, const GA_IndexMap& map, int width, std::uint64_t offset,
+                  std::span<std::int64_t> values)
+{
+    std::vector<T> raw(values.size());
+    readPages<T>(attr, map, width, offset, values.size() / width, raw.data());
+    std::ranges::copy(raw, values.begin());
+}
+
+template <class T>
+void writeIntPages(GA_Attribute* attr, const GA_IndexMap& map, int width, std::uint64_t offset,
+                   std::span<const std::int64_t> values)
+{
+    std::vector<T> raw(values.size());
+    std::ranges::transform(values, raw.begin(), [](std::int64_t v) { return static_cast<T>(v); });
+    writePages<T>(attr, map, width, offset, values.size() / width, raw.data());
+}
+
+void readStreamInts(const GA_Attribute* attr, const GA_IndexMap& map, int width, AttributeStorage storage,
+                    std::uint64_t offset, std::span<std::int64_t> values)
+{
+    switch (storage) {
+    case AttributeStorage::Int8: readIntPages<int8>(attr, map, width, offset, values); break;
+    case AttributeStorage::UInt8: readIntPages<uint8>(attr, map, width, offset, values); break;
+    case AttributeStorage::Int16: readIntPages<int16>(attr, map, width, offset, values); break;
+    case AttributeStorage::Int32: readIntPages<int32>(attr, map, width, offset, values); break;
+    case AttributeStorage::Int64: readIntPages<int64>(attr, map, width, offset, values); break;
+    default: throw std::runtime_error("Unsupported SmallCache Geo integer storage");
+    }
+}
+
+void writeStreamInts(GA_Attribute* attr, const GA_IndexMap& map, int width, AttributeStorage storage,
+                     std::uint64_t offset, std::span<const std::int64_t> values)
+{
+    switch (storage) {
+    case AttributeStorage::Int8: writeIntPages<int8>(attr, map, width, offset, values); break;
+    case AttributeStorage::UInt8: writeIntPages<uint8>(attr, map, width, offset, values); break;
+    case AttributeStorage::Int16: writeIntPages<int16>(attr, map, width, offset, values); break;
+    case AttributeStorage::Int32: writeIntPages<int32>(attr, map, width, offset, values); break;
+    case AttributeStorage::Int64: writeIntPages<int64>(attr, map, width, offset, values); break;
+    default: throw std::runtime_error("Unsupported SmallCache Geo integer storage");
     }
 }
 
@@ -207,13 +367,28 @@ void collectConnectivity(const GU_Detail& detail, GeoLayout& layout, bool ordere
     }
     if (!orderedVertices) return;
     const auto primitives = detail.getPrimitiveRange();
-    auto it = primitives.begin();
-    const auto width = detail.getPrimitive(*it)->getVertexCount();
-    if (width <= 1 || width > 65536) return;
-    for (++it; !it.atEnd(); ++it) {
-        if (detail.getPrimitive(*it)->getVertexCount() != width) return;
+    layout.polygonSizes.reserve(static_cast<std::size_t>(detail.getNumPrimitives()));
+    std::uint64_t total = 0;
+    for (auto it = primitives.begin(); !it.atEnd(); ++it) {
+        const auto count = detail.getPrimitive(*it)->getVertexCount();
+        if (count < 0 || count > UINT32_MAX) {
+            layout.polygonSizes.clear();
+            return;
+        }
+        layout.polygonSizes.push_back(static_cast<std::uint32_t>(count));
+        total += static_cast<std::uint64_t>(count);
     }
-    layout.polygonWidth = static_cast<std::uint32_t>(width);
+    // Global vertex numbering follows primitive traversal here, so the sizes cover every corner.
+    if (total != vertexCount || layout.polygonSizes.empty()) {
+        layout.polygonSizes.clear();
+        return;
+    }
+    const auto width = layout.polygonSizes.front();
+    if (width <= 1 || width > 65536) return;
+    for (const auto size : layout.polygonSizes) {
+        if (size != width) return;
+    }
+    layout.polygonWidth = width;
 }
 
 std::vector<std::int32_t> quantizeTuples(const GA_Attribute* attr, const GA_IndexMap& map,
@@ -341,7 +516,8 @@ GeoLayout experimentalLayout(const GU_Detail& detail, const GeoSettings& setting
 void zeroFloatAttribute(GU_Detail& detail, GA_AttributeOwner owner, const char* name)
 {
     auto* attr = detail.findAttribute(owner, GA_SCOPE_PUBLIC, name);
-    const auto* tuple = floatTuple(attr);
+    AttributeStorage storage;
+    const auto* tuple = numericTuple(attr, storage);
     if (!tuple || !tuple->set(attr, GA_Range(detail.getIndexMap(owner)), 0.0f)) {
         throw std::runtime_error("Houdini could not prepare a SmallCache Geo attribute");
     }
@@ -365,6 +541,18 @@ void restoreLayout(GU_Detail& detail, const GeoLayout& layout)
     if (!layout.cornerPoints.empty()) {
         if (layout.cornerPoints.size() != cornerCount || !canStoreConnectivity(detail)) {
             throw std::runtime_error("SmallCache experimental connectivity does not match the geometry");
+        }
+        if (!layout.polygonSizes.empty()) {
+            std::size_t index = 0;
+            for (GA_Iterator it(detail.getPrimitiveRange()); !it.atEnd(); ++it, ++index) {
+                if (index >= layout.polygonSizes.size() ||
+                    detail.getPrimitive(*it)->getVertexCount() != static_cast<GA_Size>(layout.polygonSizes[index])) {
+                    throw std::runtime_error("SmallCache experimental polygon sizes do not match the geometry");
+                }
+            }
+            if (index != layout.polygonSizes.size()) {
+                throw std::runtime_error("SmallCache experimental polygon sizes do not match the geometry");
+            }
         }
         for (std::size_t i = 0; i < cornerCount; ++i) {
             const auto point = layout.cornerPoints[i];
@@ -428,11 +616,30 @@ void saveGeo(const std::filesystem::path& path, const GU_Detail& detail, const G
                                         "or a relative error between 0 and 100 percent");
         }
     }
+    if (attributes.exclude.isstring()) {
+        std::vector<std::pair<GA_AttributeOwner, UT_StringHolder>> excluded;
+        for (const auto owner : owners) {
+            const auto& dict = detail.getAttributeDict(owner);
+            for (auto it = dict.begin(GA_SCOPE_PUBLIC); !it.atEnd(); ++it) {
+                const auto& name = it.attrib()->getName();
+                if (owner == GA_ATTRIB_POINT && name == "P") continue;
+                if (name.multiMatch(attributes.exclude.c_str())) excluded.emplace_back(owner, name);
+            }
+        }
+        auto remaining = attributes;
+        remaining.exclude.clear();
+        if (excluded.empty()) return saveGeo(path, detail, settings, remaining, check);
+        GU_Detail trimmed;
+        if (!trimmed.copy(detail)) throw std::runtime_error("Houdini could not copy the input geometry");
+        for (const auto& [owner, name] : excluded) trimmed.destroyAttribute(owner, GA_SCOPE_PUBLIC, name);
+        return saveGeo(path, trimmed, settings, remaining, check);
+    }
     const auto vertexOrder = nativeVertexOrder(detail);
     const bool numeric = !hasCustomPrimitives(detail);
     const auto layout = settings.experimental && numeric
         ? experimentalLayout(detail, settings, attributes, vertexOrder.empty(), check) : GeoLayout{};
     std::vector<FloatSource> sources;
+    std::vector<IntSource> integers;
     if (numeric) {
         for (std::size_t i = 0; i < owners.size(); ++i) {
             const auto owner = owners[i];
@@ -442,26 +649,35 @@ void saveGeo(const std::filesystem::path& path, const GU_Detail& detail, const G
             const auto& dict = detail.getAttributeDict(owner);
             for (auto it = dict.begin(GA_SCOPE_PUBLIC); !it.atEnd(); ++it) {
                 const auto* attr = it.attrib();
-                const auto* tuple = floatTuple(attr);
+                AttributeStorage storage;
+                const auto* tuple = numericTuple(attr, storage);
                 if (!tuple) continue;
                 const auto& name = attr->getName();
                 if ((owner == GA_ATTRIB_POINT && name == "P" && !layout.positions.empty()) ||
                     (owner == GA_ATTRIB_VERTEX && name == "uv" && !layout.pointUV.empty())) continue;
                 const auto width = tuple->getTupleSize(attr);
                 if (width <= 0 || width > 4096) continue;
-                sources.push_back({
-                    {streamOwner, name.toStdString(), static_cast<std::uint32_t>(width),
-                     static_cast<std::uint64_t>(map.indexSize())},
-                    attributeError(streamOwner, name, width, settings, attributes),
-                    [attr, width, &map](std::uint64_t offset, std::span<float> values) {
-                        readFloatRange(attr, map, width, offset, values);
-                    }
-                });
+                const FloatAttribute desc{streamOwner, name.toStdString(), static_cast<std::uint32_t>(width),
+                                          static_cast<std::uint64_t>(map.indexSize()), storage};
+                if (storage == AttributeStorage::Float32 || storage == AttributeStorage::Float16) {
+                    sources.push_back({
+                        desc, attributeError(streamOwner, name, width, settings, attributes),
+                        [attr, width, storage, &map](std::uint64_t offset, std::span<float> values) {
+                            readStreamFloats(attr, map, width, storage, offset, values);
+                        }
+                    });
+                } else {
+                    integers.push_back({
+                        desc, [attr, width, storage, &map](std::uint64_t offset, std::span<std::int64_t> values) {
+                            readStreamInts(attr, map, width, storage, offset, values);
+                        }
+                    });
+                }
             }
         }
     }
     writeGeometry(path, settings, sources, [&](std::ostream& output) {
-        if (sources.empty() && layout.empty()) {
+        if (sources.empty() && integers.empty() && layout.empty()) {
             writeNative(detail, output);
             return;
         }
@@ -473,6 +689,11 @@ void saveGeo(const std::filesystem::path& path, const GU_Detail& detail, const G
             const auto owner = owners[static_cast<std::size_t>(desc.owner) - 1];
             zeroFloatAttribute(skeleton, owner, desc.name.c_str());
         }
+        for (const auto& stream : integers) {
+            if (check) check();
+            const auto& desc = stream.attribute;
+            zeroFloatAttribute(skeleton, owners[static_cast<std::size_t>(desc.owner) - 1], desc.name.c_str());
+        }
         if (!layout.positions.empty()) zeroFloatAttribute(skeleton, GA_ATTRIB_POINT, "P");
         if (!layout.pointUV.empty()) zeroFloatAttribute(skeleton, GA_ATTRIB_VERTEX, "uv");
         if (!layout.cornerPoints.empty()) {
@@ -480,7 +701,7 @@ void saveGeo(const std::filesystem::path& path, const GU_Detail& detail, const G
             for (GA_Iterator it(skeleton.getVertexRange()); !it.atEnd(); ++it) skeleton.setVertexPoint(*it, point);
         }
         writeNative(skeleton, output);
-    }, vertexOrder, check, layout);
+    }, vertexOrder, check, layout, integers);
 }
 
 void loadGeo(const std::filesystem::path& path, GU_Detail& detail, const Check& check)
@@ -492,19 +713,34 @@ void loadGeo(const std::filesystem::path& path, GU_Detail& detail, const Check& 
         const auto owner = owners[static_cast<std::size_t>(desc.owner) - 1];
         const auto& map = detail.getIndexMap(owner);
         auto* attr = detail.findAttribute(owner, GA_SCOPE_PUBLIC, desc.name.c_str());
-        const auto* tuple = floatTuple(attr);
-        if (!tuple || desc.elements != static_cast<std::uint64_t>(map.indexSize()) ||
+        AttributeStorage storage;
+        const auto* tuple = numericTuple(attr, storage);
+        if (!tuple || storage != desc.storage || desc.elements != static_cast<std::uint64_t>(map.indexSize()) ||
             desc.tupleSize != static_cast<std::uint32_t>(tuple->getTupleSize(attr))) {
             throw std::runtime_error("SmallCache Geo attribute does not match Houdini geometry: " + desc.name);
         }
         const auto width = static_cast<int>(desc.tupleSize);
-        return [attr, width, &map](std::uint64_t offset, std::span<const float> values) {
-            writeFloatRange(attr, map, width, offset, values);
+        return [attr, width, storage, &map](std::uint64_t offset, std::span<const float> values) {
+            writeStreamFloats(attr, map, width, storage, offset, values);
         };
     }, [&](std::span<const std::uint64_t> order) {
         restoreVertexOrder(detail, order);
     }, check, [&](const GeoLayout& layout) {
         restoreLayout(detail, layout);
+    }, [&](const FloatAttribute& desc) -> IntSink {
+        const auto owner = owners[static_cast<std::size_t>(desc.owner) - 1];
+        const auto& map = detail.getIndexMap(owner);
+        auto* attr = detail.findAttribute(owner, GA_SCOPE_PUBLIC, desc.name.c_str());
+        AttributeStorage storage;
+        const auto* tuple = numericTuple(attr, storage);
+        if (!tuple || storage != desc.storage || desc.elements != static_cast<std::uint64_t>(map.indexSize()) ||
+            desc.tupleSize != static_cast<std::uint32_t>(tuple->getTupleSize(attr))) {
+            throw std::runtime_error("SmallCache Geo attribute does not match Houdini geometry: " + desc.name);
+        }
+        const auto width = static_cast<int>(desc.tupleSize);
+        return [attr, width, storage, &map](std::uint64_t offset, std::span<const std::int64_t> values) {
+            writeStreamInts(attr, map, width, storage, offset, values);
+        };
     });
 }
 

@@ -5,7 +5,6 @@
 #include <openvdb/openvdb.h>
 #include <filesystem>
 #include <functional>
-#include <optional>
 #include <string_view>
 
 namespace fastvdb {
@@ -20,11 +19,9 @@ using WorkCheck = std::function<void()>;
 
 struct EncodeSettings {
     Quality quality;
-    bool useLZ4 = true;
     std::function<Quality(std::string_view)> gridQuality;
     WorkCheck check;
-    // When set, takes precedence over the legacy useLZ4 flag.
-    std::optional<SecondaryCompression> secondaryCompression;
+    SecondaryCompression secondaryCompression = SecondaryCompression::LZ4;
 };
 
 struct GridInfo {

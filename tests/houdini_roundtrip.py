@@ -11,6 +11,13 @@ import time
 import hou
 
 
+def cache_reader(obj, family, name):
+    """A SmallCache node with no input that plays back a cache from disk."""
+    node = obj.createNode(f"smallcache_{family}", name)
+    node.parm("loadfromdisk").set(1)
+    return node
+
+
 def verify(condition, message):
     if not condition:
         raise RuntimeError(message)
@@ -143,7 +150,7 @@ def main():
     verify(not cache.parm("loadfromdisk").eval(), "Cache should initially pass input through")
     compare(geometry(source), geometry(cache))
 
-    writer = obj.createNode("smallcache_vdb_encode", "single_frame")
+    writer = obj.createNode("smallcache_vdb", "single_frame")
     writer.setInput(0, source)
     writer.parm("file").set("$HIP/houdini-cache/single.$F4.fvdb")
     writer.parm("overrides").set(1)
@@ -151,7 +158,7 @@ def main():
     writer.parm("fieldprecision1").set(3)
     hou.setFrame(2)
     single_time = press_save(writer, "Saved 1 frame")
-    read = obj.createNode("smallcache_vdb_decode", "read_cache")
+    read = cache_reader(obj, "vdb", "read_cache")
     read.parm("file").set("$HIP/houdini-cache/single.0002.fvdb")
     single_counts = compare(geometry(source), geometry(read))
     read.parm("gridpattern").set("vel")
@@ -194,12 +201,12 @@ def main():
     if args.preview_frame is not None:
         frame = args.preview_frame
         verify(1 <= frame <= last, "Preview frame is outside the input sequence")
-        late_writer = obj.createNode("smallcache_vdb_encode", "preview_writer")
+        late_writer = obj.createNode("smallcache_vdb", "preview_writer")
         late_writer.setInput(0, source)
         late_writer.parm("file").set("$HIP/houdini-cache/preview.$F4.fvdb")
         hou.setFrame(frame)
         press_save(late_writer, "Saved 1 frame")
-        late_reader = obj.createNode("smallcache_vdb_decode", "preview_frame")
+        late_reader = cache_reader(obj, "vdb", "preview_frame")
         late_reader.parm("file").set(f"$HIP/houdini-cache/preview.{frame:04d}.fvdb")
         original = geometry(source)
         decoded = geometry(late_reader)

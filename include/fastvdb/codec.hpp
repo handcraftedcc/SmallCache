@@ -8,7 +8,26 @@
 
 namespace fastvdb {
 
-enum class SecondaryCompression : std::uint8_t { None = 0, LZ4 = 1, Zstandard = 2 };
+// Rans (Geo only) is the dependency-free context-modelled rANS coder in entropy.cpp.
+enum class SecondaryCompression : std::uint8_t { None = 0, LZ4 = 1, Zstandard = 2, Rans = 3 };
+
+// Sets the Blosc compression level (1-9, default 5) used for Zstandard on Geo chunks written by
+// the calling thread and returns the previous level. Blosc maps level n to Zstandard level 2n-1
+// for n < 9 and to the maximum level for 9. VDB chunks are never affected.
+int setGeoZstdLevel(int bloscLevel);
+// Returns the calling thread's Geo Zstandard level.
+int geoZstdLevel();
+
+// Applies a Geo Zstandard level to the calling thread for the lifetime of the scope.
+struct GeoZstdLevelScope {
+    explicit GeoZstdLevelScope(int bloscLevel) : previous(setGeoZstdLevel(bloscLevel)) {}
+    ~GeoZstdLevelScope() { setGeoZstdLevel(previous); }
+    GeoZstdLevelScope(const GeoZstdLevelScope&) = delete;
+    GeoZstdLevelScope& operator=(const GeoZstdLevelScope&) = delete;
+
+private:
+    int previous;
+};
 
 inline constexpr std::size_t leafSize = 512;
 using Bytes = std::vector<std::uint8_t>;

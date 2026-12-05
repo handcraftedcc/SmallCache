@@ -158,7 +158,7 @@ void writeLeaf(Bytes& out, const Leaf& leaf, const typename Leaf::ValueType& bac
 
 template<class Leaf>
 std::unique_ptr<Leaf> readLeaf(std::span<const std::uint8_t>& in,
-                              const typename Leaf::ValueType& background, bool spatialModes)
+                              const typename Leaf::ValueType& background)
 {
     using Value = typename Leaf::ValueType;
     const auto coord = readCoord(in, Leaf::DIM);
@@ -176,7 +176,7 @@ std::unique_ptr<Leaf> readLeaf(std::span<const std::uint8_t>& in,
     }
     for (unsigned c = 0; c < components<Value>; ++c) {
         std::array<float, leafSize> samples;
-        if (spatialModes && !active.isOff() && !in.empty() && isSpatialMode(in.front())) {
+        if (!active.isOff() && !in.empty() && isSpatialMode(in.front())) {
             std::array<std::uint16_t, leafSize> positions;
             const auto indices = activeIndices(active, positions);
             decodeSpatialComponent(in, samples, indices, component(background, c));
@@ -313,7 +313,6 @@ typename Grid::Ptr readGrid(Reader& reader, const StreamEntry& entry, const Work
     grid->setName(entry.name);
 
     auto accessor = grid->getAccessor();
-    const bool spatialModes = reader.hasSpatialModes();
     std::vector<Chunk> batch;
     batch.reserve(chunksPerBatch);
     const auto isLeaves = [](const Chunk& chunk) {
@@ -370,7 +369,7 @@ typename Grid::Ptr readGrid(Reader& reader, const StreamEntry& entry, const Work
                 std::span<const std::uint8_t> in(data);
                 decoded[i].reserve(count);
                 for (unsigned j = 0; j < count; ++j) {
-                    decoded[i].push_back(readLeaf<Leaf>(in, background, spatialModes));
+                    decoded[i].push_back(readLeaf<Leaf>(in, background));
                 }
                 if (!in.empty()) throw std::runtime_error("Trailing data in FastVDB leaf chunk");
             });
@@ -425,11 +424,8 @@ void writeVDB(const std::filesystem::path& path, std::span<const GridInput> grid
         if (input.grid->getGridClass() == openvdb::GRID_LEVEL_SET) quality.precision = Precision::Raw;
         qualities.push_back(quality);
     }
-    const auto secondary = settings.secondaryCompression.value_or(
-        settings.useLZ4 ? SecondaryCompression::LZ4 : SecondaryCompression::None);
-    const auto minorVersion = secondary == SecondaryCompression::Zstandard
-        ? zstandardMinorVersion : std::uint16_t(std::ranges::any_of(qualities, usesSpatialCodec));
-    Writer writer(path, minorVersion);
+    const auto secondary = settings.secondaryCompression;
+    Writer writer(path);
     for (std::size_t i = 0; i < grids.size(); ++i) {
         if (settings.check) settings.check();
         const auto& input = grids[i];
