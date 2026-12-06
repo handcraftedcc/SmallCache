@@ -1,6 +1,6 @@
 # SmallCache
 
-An experimental, open-source, and very much vibe-coded way to get smaller file sizes when caching VDB and geometry sequences in Houdini.
+An experimental, open-source, and definitely vibe-coded solution to smaller file sizes when caching VDB and geometry sequences in Houdini.
 
 SmallCache adds two SOPs, **SmallCache VDB** and **SmallCache Geo**, that save and load compressed caches on the CPU. Each frame has its own file, so you can scrub or load frames in any order. [How the compression works](#how-the-compression-works) explains what happens to your data; most of the heavy lifting is done by compression libraries that already ship with Houdini.
 
