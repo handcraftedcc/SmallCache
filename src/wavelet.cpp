@@ -5,7 +5,7 @@
 #include <cmath>
 #include <limits>
 
-namespace fastvdb {
+namespace smallcache {
 namespace {
 
 using Coefficients = std::array<double, leafSize>;
@@ -75,7 +75,7 @@ std::int32_t getCoefficient(std::span<const std::uint8_t>& in)
             return std::int32_t(code & 1 ? -magnitude - 1 : magnitude);
         }
     }
-    throw std::runtime_error("Invalid FastVDB wavelet coefficient");
+    throw std::runtime_error("Invalid SmallCache wavelet coefficient");
 }
 
 } // namespace
@@ -135,7 +135,7 @@ void decodeWavelet(std::span<const std::uint8_t> in, SpatialBlock& block,
     const auto dc = get<double>(in);
     auto mask = take(in, 64);
     if (!(step > 0) || !std::isfinite(step) || !std::isfinite(dc) || (mask[0] & 1)) {
-        throw std::runtime_error("Invalid FastVDB wavelet record");
+        throw std::runtime_error("Invalid SmallCache wavelet record");
     }
     Coefficients restored{};
     restored[0] = dc;
@@ -144,14 +144,14 @@ void decodeWavelet(std::span<const std::uint8_t> in, SpatialBlock& block,
             restored[i] = double(getCoefficient(in)) * step * bandWeight(i);
         }
     }
-    if (!in.empty()) throw std::runtime_error("Trailing FastVDB wavelet data");
+    if (!in.empty()) throw std::runtime_error("Trailing SmallCache wavelet data");
     inverseHaar(restored);
     for (auto i : active) {
         if (!std::isfinite(restored[i]) || std::abs(restored[i]) > floatLimit) {
-            throw std::runtime_error("FastVDB wavelet sample exceeds the float32 range");
+            throw std::runtime_error("SmallCache wavelet sample exceeds the float32 range");
         }
         block[i] = static_cast<float>(restored[i]);
     }
 }
 
-} // namespace fastvdb
+} // namespace smallcache

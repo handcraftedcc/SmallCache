@@ -10,7 +10,7 @@
 namespace smallcache {
 namespace {
 
-using namespace fastvdb;
+using namespace smallcache;
 
 constexpr std::size_t valuesPerChunk = 256 * 1024;
 constexpr std::size_t positionWidth = 3;
@@ -25,7 +25,7 @@ enum PredictionMode : std::uint32_t { predictionNone = 0, predictionParallelogra
 
 void requireLayout(bool valid)
 {
-    if (!valid) throw std::runtime_error("Invalid SmallCache experimental geometry layout");
+    if (!valid) throw std::runtime_error("Invalid SmallCache predictive geometry layout");
 }
 
 std::uint32_t zigzag(std::uint32_t value)
@@ -732,7 +732,7 @@ GeoLayout readGeoLayout(Reader& reader, const Check& check)
             requireLayout(connectivityKind == connectivityTopology);
             decode(std::move(chunk), topology.newPoints, 1, false);
             break;
-        default: throw std::runtime_error("Unknown SmallCache experimental chunk type");
+        default: throw std::runtime_error("Unknown SmallCache predictive chunk type");
         }
     }
 

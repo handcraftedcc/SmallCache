@@ -1,11 +1,11 @@
 #pragma once
 
-#include <fastvdb/codec.hpp>
+#include <smallcache/codec.hpp>
 #include <bit>
 #include <stdexcept>
 #include <type_traits>
 
-namespace fastvdb {
+namespace smallcache {
 
 template<class T> void put(Bytes& out, T value)
 {
@@ -44,4 +44,4 @@ inline bool sameFloat(float a, float b)
     return std::bit_cast<std::uint32_t>(a) == std::bit_cast<std::uint32_t>(b);
 }
 
-} // namespace fastvdb
+} // namespace smallcache

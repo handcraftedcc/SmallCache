@@ -68,7 +68,7 @@ def _frame_path(node, frame):
 def _plan(node):
     if not node.inputs() or node.inputs()[0] is None:
         raise ValueError("Connect a source before saving")
-    extension = ".fcache" if node.type().name().startswith("smallcache_geo") else ".fvdb"
+    extension = ".smallgeo" if node.type().name().startswith("smallcache_geo") else ".smallvdb"
     if node.parm("frame_mode").eval() == 0:
         frames = (hou.frame(),)
     else:

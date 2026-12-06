@@ -1,6 +1,6 @@
 # SmallCache Geo binary format 1.0
 
-A `.fcache` file stores one independently decodable geometry frame. Integers and Float32 bit patterns in the container are little-endian. The payload uses a native Houdini binary geometry stream and zero or more numeric attribute streams. Reading the container and decoding its numeric blocks requires no Houdini APIs. Reconstructing the complete geometry requires a compatible Houdini geometry reader.
+A `.smallgeo` file stores one independently decodable geometry frame. Integers and Float32 bit patterns in the container are little-endian. The payload uses a native Houdini binary geometry stream and zero or more numeric attribute streams. Reading the container and decoding its numeric blocks requires no Houdini APIs. Reconstructing the complete geometry requires a compatible Houdini geometry reader.
 
 Writers emit version 1.0, and readers reject any other version.
 
@@ -10,7 +10,7 @@ The 32-byte header contains the four-byte magic `SCGE`, major and minor versions
 
 Each directory record contains the 64-bit inclusive start and exclusive end offsets of the stream, an 8-bit stream ID, a 16-bit name length, and the name bytes. Streams are consecutive in directory order just after the header. IDs 1 through 4 represent point, vertex, primitive, and detail attributes. The final stream has ID 0 and an empty name and contains the native payload. An optional empty-name stream with ID 5 immediately precedes it and stores vertex order. Load the native payload and apply vertex ordering before attaching the numeric streams.
 
-An optional empty-name stream with ID 6 follows the attribute streams and precedes the optional vertex order and native payload. When present, apply this experimental layout after restoring native vertex order and before writing numeric attribute streams.
+An optional empty-name stream with ID 6 follows the attribute streams and precedes the optional vertex order and native payload. When present, apply this predictive layout after restoring native vertex order and before writing numeric attribute streams.
 
 ## Chunks
 
@@ -61,7 +61,7 @@ Each IntTuples block encodes the components in tuple order. Each component start
 
 The decoder rejects values outside the range of the declared storage.
 
-## Experimental layout stream
+## Predictive layout stream
 
 ### Metadata
 

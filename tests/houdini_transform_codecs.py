@@ -78,10 +78,10 @@ def main():
     source_files = sorted(args.sample_dir.glob("TestVolume_v1.*.vdb"))
     frames = [int(source_files[index].stem.rsplit(".", 1)[1]) for index in (0, len(source_files) - 1)]
     hou.hipFile.clear(suppress_save_prompt=True)
-    hou.hipFile.setName((output / "FastVDB_Codecs.hiplc").as_posix())
+    hou.hipFile.setName((output / "SmallCache_Codecs.hiplc").as_posix())
     hou.playbar.setFrameRange(*frames)
     hou.playbar.setPlaybackRange(frames[-1], frames[-1])
-    obj = hou.node("/obj").createNode("geo", "fastvdb_codecs")
+    obj = hou.node("/obj").createNode("geo", "smallcache_codecs")
     source = obj.createNode("file", "source_vdb")
     source.parm("file").set(f"$HIP/{source_path}/TestVolume_v1.$F4.vdb")
     writers, readers = {}, {}
@@ -91,7 +91,7 @@ def main():
         writer.parm("codec").set(mode)
         if setting:
             writer.parm(setting[0]).set(setting[1])
-        file = f"$HIP/codec-cache/{key}.$F4.fvdb"
+        file = f"$HIP/codec-cache/{key}.$F4.smallvdb"
         writer.parm("file").set(file)
         reader = cache_reader(obj, "vdb", key)
         reader.parm("file").set(file)
@@ -111,11 +111,11 @@ def main():
                 decoded = geometry(readers[key], force=True)
                 load_ms = (time.perf_counter() - start) * 1000
                 counts = compare(original, decoded)
-                path = output / f"codec-cache/{key}.{frame:04d}.fvdb"
+                path = output / f"codec-cache/{key}.{frame:04d}.smallvdb"
                 with path.open("rb") as cache:
                     header = cache.read(8)
-                verify(header == b"FVDB\x01\x00\x00\x00",
-                       f"{key}: wrong FVDB file version")
+                verify(header == b"SCVD\x01\x00\x00\x00",
+                       f"{key}: wrong SmallCache VDB file version")
                 rows.writerow((key, frame, path.stat().st_size, save_ms, round(load_ms, 3),
                                counts["density"], counts["vel"]))
                 print(f"Verified {key} on frame {frame}", flush=True)

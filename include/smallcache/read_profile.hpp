@@ -2,7 +2,7 @@
 
 #include <chrono>
 
-namespace fastvdb {
+namespace smallcache {
 
 struct ReadProfile {
     using Duration = std::chrono::steady_clock::duration;
@@ -14,4 +14,4 @@ struct ReadProfile {
     Duration treeInsertion{};
 };
 
-} // namespace fastvdb
+} // namespace smallcache

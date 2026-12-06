@@ -5,13 +5,15 @@ from pathlib import Path
 
 import hou
 
-PRESETS = ("high", "balanced", "compact", "lossless")
+PRESETS = ("lossless", "high", "balanced", "compact", "preview", "draft")
 CODECS = ("quantization", "wavelet")
 EXPECTED = {
+    "lossless": ("raw", 0.0, 0.0),
     "high": ("adaptive", 0.0000001, 0.0003),
     "balanced": ("adaptive", 0.000001, 0.003),
     "compact": ("adaptive", 0.00001, 0.015),
-    "lossless": ("raw", 0.0, 0.0),
+    "preview": ("adaptive", 0.00001, 0.03),
+    "draft": ("adaptive", 0.00001, 0.06),
 }
 
 
@@ -45,14 +47,22 @@ def main():
 
     node = obj.createNode("smallcache_vdb", "presets")
     node.setInput(0, source)
+    assert node.parm("preset").evalAsString() == "balanced"
+    assert node.parm("secondary").evalAsString() == "zstd"
+    assert [item for item in node.parm("preset").menuItems() if item != "custom"] == list(PRESETS)
     for name, (precision, absolute, relative) in EXPECTED.items():
         set_preset(node, name)
         assert node.parm("precision").evalAsString() == precision, name
         assert close(node.parm("absolute").eval(), absolute), (name, node.parm("absolute").eval())
         assert close(node.parm("relative").eval(), relative), (name, node.parm("relative").eval())
+        assert node.parm("secondary").evalAsString() == "zstd", name
     set_preset(node, "compact")
     node.parm("relative").set(0.02)
     node.parm("relative").pressButton()
+    assert node.parm("preset").evalAsString() == "custom"
+    set_preset(node, "draft")
+    node.parm("secondary").set("lz4")
+    node.parm("secondary").pressButton()
     assert node.parm("preset").evalAsString() == "custom"
     set_preset(node, "balanced")
     node.parm("precision").set("q8")
@@ -74,7 +84,7 @@ def main():
         for codec in CODECS:
             node.parm("codec").set(codec)
             set_preset(node, preset)
-            path = output / f"{preset}_{codec}.fvdb"
+            path = output / f"{preset}_{codec}.smallvdb"
             save(node, path)
             reader.parm("file").set(path.as_posix())
             reader.cook(force=True)

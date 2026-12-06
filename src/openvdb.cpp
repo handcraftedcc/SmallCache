@@ -1,4 +1,4 @@
-#include <fastvdb/openvdb.hpp>
+#include <smallcache/openvdb.hpp>
 #include "binary.hpp"
 #include "container.hpp"
 #include "timing.hpp"
@@ -10,7 +10,7 @@
 #include <array>
 #include <sstream>
 
-namespace fastvdb {
+namespace smallcache {
 namespace {
 
 constexpr std::size_t leavesPerChunk = 256;
@@ -64,7 +64,7 @@ openvdb::Coord readCoord(std::span<const std::uint8_t>& in, unsigned dimension)
     const openvdb::Coord coord{get<std::int32_t>(in), get<std::int32_t>(in), get<std::int32_t>(in)};
     for (unsigned axis = 0; axis < 3; ++axis) {
         if (static_cast<unsigned>(coord[axis]) % dimension) {
-            throw std::runtime_error("Misaligned FastVDB tree coordinate");
+            throw std::runtime_error("Misaligned SmallCache tree coordinate");
         }
     }
     return coord;
@@ -92,10 +92,10 @@ std::size_t validateMetadata(std::span<const std::uint8_t> in)
 {
     const auto total = in.size();
     const auto count = get<std::uint32_t>(in);
-    if (count > in.size() / 12) throw std::runtime_error("Invalid FastVDB metadata count");
+    if (count > in.size() / 12) throw std::runtime_error("Invalid SmallCache metadata count");
     for (unsigned i = 0; i < count; ++i) {
         if (metadataString(in).empty() || metadataString(in).empty()) {
-            throw std::runtime_error("Invalid FastVDB metadata name or type");
+            throw std::runtime_error("Invalid SmallCache metadata name or type");
         }
         take(in, get<std::uint32_t>(in));
     }
@@ -104,7 +104,7 @@ std::size_t validateMetadata(std::span<const std::uint8_t> in)
     if (map == "NonlinearFrustumMap") {
         take(in, 8 * sizeof(double)); // Bounding box, taper and depth.
         if (metadataString(in) == "NonlinearFrustumMap") {
-            throw std::runtime_error("Invalid nested FastVDB frustum transform");
+            throw std::runtime_error("Invalid nested SmallCache frustum transform");
         }
     }
     return metadataBytes;
@@ -166,11 +166,11 @@ std::unique_ptr<Leaf> readLeaf(std::span<const std::uint8_t>& in,
     auto leaf = std::make_unique<Leaf>(coord, background, false);
     auto* values = leaf->buffer().data();
     const auto hasExceptions = get<std::uint8_t>(in);
-    if (hasExceptions > 1) throw std::runtime_error("Invalid FastVDB inactive value flag");
+    if (hasExceptions > 1) throw std::runtime_error("Invalid SmallCache inactive value flag");
     if (hasExceptions) {
         const Mask exceptions = readMask(in);
         for (auto voxel = exceptions.beginOn(); voxel; ++voxel) {
-            if (active.isOn(voxel.pos())) throw std::runtime_error("Invalid FastVDB inactive mask");
+            if (active.isOn(voxel.pos())) throw std::runtime_error("Invalid SmallCache inactive mask");
             values[voxel.pos()] = readValue<Value>(in);
         }
     }
@@ -286,7 +286,7 @@ typename Grid::Ptr readGrid(Reader& reader, const StreamEntry& entry, const Work
     reader.beginStream(entry);
     auto metaChunk = reader.read(profile);
     if (metaChunk.kind != ChunkKind::Metadata || metaChunk.count != 1) {
-        throw std::runtime_error("Missing FastVDB grid metadata");
+        throw std::runtime_error("Missing SmallCache grid metadata");
     }
     const auto metaBytes = unpack(std::move(metaChunk), profile ? &profile->checksumWorkers : nullptr);
     std::span<const std::uint8_t> meta(metaBytes);
@@ -294,7 +294,7 @@ typename Grid::Ptr readGrid(Reader& reader, const StreamEntry& entry, const Work
     const auto major = get<std::uint32_t>(meta);
     const auto minor = get<std::uint32_t>(meta);
     if (version < openvdb::OPENVDB_FILE_VERSION_NEW_TRANSFORM || version > openvdb::OPENVDB_FILE_VERSION) {
-        throw std::runtime_error("Unsupported OpenVDB metadata version in FastVDB grid");
+        throw std::runtime_error("Unsupported OpenVDB metadata version in SmallCache grid");
     }
     const auto background = readValue<Value>(meta);
     const auto metadataBytes = validateMetadata(meta);
@@ -304,11 +304,11 @@ typename Grid::Ptr readGrid(Reader& reader, const StreamEntry& entry, const Work
     openvdb::io::setVersion(metadata, openvdb::VersionId{major, minor}, version);
     grid->readMeta(metadata);
     if (static_cast<std::size_t>(metadata.tellg()) != metadataBytes) {
-        throw std::runtime_error("Invalid FastVDB metadata length");
+        throw std::runtime_error("Invalid SmallCache metadata length");
     }
     grid->readTransform(metadata);
     if (static_cast<std::size_t>(metadata.tellg()) != meta.size()) {
-        throw std::runtime_error("Invalid FastVDB transform length");
+        throw std::runtime_error("Invalid SmallCache transform length");
     }
     grid->setName(entry.name);
 
@@ -328,7 +328,7 @@ typename Grid::Ptr readGrid(Reader& reader, const StreamEntry& entry, const Work
         }
         if (chunk.kind != ChunkKind::Tiles || chunk.count > tilesPerChunk ||
             chunk.rawSize != chunk.count * (13 + 4 * components<Value>)) {
-            throw std::runtime_error("Invalid FastVDB grid chunk");
+            throw std::runtime_error("Invalid SmallCache grid chunk");
         }
         const auto count = chunk.count;
         const auto data = unpack(std::move(chunk), profile ? &profile->checksumWorkers : nullptr);
@@ -337,7 +337,7 @@ typename Grid::Ptr readGrid(Reader& reader, const StreamEntry& entry, const Work
         for (unsigned i = 0; i < count; ++i) {
             const auto flags = get<std::uint8_t>(in);
             const unsigned level = flags & 3;
-            if (flags > 7 || !level) throw std::runtime_error("Invalid FastVDB tile level");
+            if (flags > 7 || !level) throw std::runtime_error("Invalid SmallCache tile level");
             const auto coord = readCoord(in, tileDimensions[level]);
             const auto value = readValue<Value>(in);
             accessor.addTile(level, coord, value, bool(flags & 4));
@@ -347,7 +347,7 @@ typename Grid::Ptr readGrid(Reader& reader, const StreamEntry& entry, const Work
     const auto fill = [&](std::vector<Chunk>& target) {
         while (reader.more() && target.size() < chunksPerBatch) {
             auto chunk = reader.read(profile);
-            if (!isLeaves(chunk)) throw std::runtime_error("Invalid FastVDB leaf chunk");
+            if (!isLeaves(chunk)) throw std::runtime_error("Invalid SmallCache leaf chunk");
             target.push_back(std::move(chunk));
         }
     };
@@ -371,7 +371,7 @@ typename Grid::Ptr readGrid(Reader& reader, const StreamEntry& entry, const Work
                 for (unsigned j = 0; j < count; ++j) {
                     decoded[i].push_back(readLeaf<Leaf>(in, background));
                 }
-                if (!in.empty()) throw std::runtime_error("Trailing data in FastVDB leaf chunk");
+                if (!in.empty()) throw std::runtime_error("Trailing data in SmallCache leaf chunk");
             });
         });
         try {
@@ -392,7 +392,7 @@ typename Grid::Ptr readGrid(Reader& reader, const StreamEntry& entry, const Work
         const StageTimer insertion(profile ? &profile->treeInsertion : nullptr);
         for (auto& leaves : decoded) {
             for (auto& leaf : leaves) {
-                if (accessor.probeLeaf(leaf->origin())) throw std::runtime_error("Duplicate FastVDB leaf");
+                if (accessor.probeLeaf(leaf->origin())) throw std::runtime_error("Duplicate SmallCache leaf");
                 accessor.addLeaf(leaf.release());
             }
         }
@@ -415,7 +415,7 @@ void writeVDB(const std::filesystem::path& path, std::span<const GridInput> grid
         if (settings.check) settings.check();
         if (!input.grid || (!input.grid->isType<openvdb::FloatGrid>() &&
                             !input.grid->isType<openvdb::Vec3SGrid>())) {
-            throw std::runtime_error("Unsupported FastVDB grid type for '" + input.name +
+            throw std::runtime_error("Unsupported SmallCache grid type for '" + input.name +
                                      "' (expected FloatGrid or Vec3fGrid)");
         }
         auto quality = settings.gridQuality ? settings.gridQuality(input.name) : settings.quality;
@@ -465,4 +465,4 @@ std::vector<GridInfo> info(const std::filesystem::path& path)
     return grids;
 }
 
-} // namespace fastvdb
+} // namespace smallcache

@@ -491,7 +491,7 @@ void collectSharedUVs(const GU_Detail& detail, const GeoSettings& settings,
     layout.uvStep = step;
 }
 
-GeoLayout experimentalLayout(const GU_Detail& detail, const GeoSettings& settings,
+GeoLayout predictiveLayout(const GU_Detail& detail, const GeoSettings& settings,
                              const GeoAttributes& attributes, bool orderedVertices, const Check& check)
 {
     GeoLayout layout;
@@ -527,7 +527,7 @@ float decodedValue(std::int32_t code, double step)
 {
     const auto value = double(code) * step;
     if (std::abs(value) > std::numeric_limits<float>::max()) {
-        throw std::runtime_error("Invalid SmallCache experimental floating-point value");
+        throw std::runtime_error("Invalid SmallCache predictive floating-point value");
     }
     return static_cast<float>(value);
 }
@@ -540,23 +540,23 @@ void restoreLayout(GU_Detail& detail, const GeoLayout& layout)
     const auto cornerCount = static_cast<std::size_t>(vertices.indexSize());
     if (!layout.cornerPoints.empty()) {
         if (layout.cornerPoints.size() != cornerCount || !canStoreConnectivity(detail)) {
-            throw std::runtime_error("SmallCache experimental connectivity does not match the geometry");
+            throw std::runtime_error("SmallCache predictive connectivity does not match the geometry");
         }
         if (!layout.polygonSizes.empty()) {
             std::size_t index = 0;
             for (GA_Iterator it(detail.getPrimitiveRange()); !it.atEnd(); ++it, ++index) {
                 if (index >= layout.polygonSizes.size() ||
                     detail.getPrimitive(*it)->getVertexCount() != static_cast<GA_Size>(layout.polygonSizes[index])) {
-                    throw std::runtime_error("SmallCache experimental polygon sizes do not match the geometry");
+                    throw std::runtime_error("SmallCache predictive polygon sizes do not match the geometry");
                 }
             }
             if (index != layout.polygonSizes.size()) {
-                throw std::runtime_error("SmallCache experimental polygon sizes do not match the geometry");
+                throw std::runtime_error("SmallCache predictive polygon sizes do not match the geometry");
             }
         }
         for (std::size_t i = 0; i < cornerCount; ++i) {
             const auto point = layout.cornerPoints[i];
-            if (point >= pointCount) throw std::runtime_error("Invalid SmallCache experimental point index");
+            if (point >= pointCount) throw std::runtime_error("Invalid SmallCache predictive point index");
             detail.setVertexPoint(vertices.offsetFromIndex(static_cast<GA_Index>(i)),
                                   points.offsetFromIndex(static_cast<GA_Index>(point)));
         }
@@ -565,7 +565,7 @@ void restoreLayout(GU_Detail& detail, const GeoLayout& layout)
         auto* position = detail.findPointAttribute("P");
         const auto* tuple = floatTuple(position);
         if (!tuple || tuple->getTupleSize(position) != 3 || layout.positions.size() != pointCount * 3) {
-            throw std::runtime_error("SmallCache experimental positions do not match the geometry");
+            throw std::runtime_error("SmallCache predictive positions do not match the geometry");
         }
         std::vector<float> values(layout.positions.size());
         std::ranges::transform(layout.positions, values.begin(),
@@ -578,7 +578,7 @@ void restoreLayout(GU_Detail& detail, const GeoLayout& layout)
         const auto width = layout.uvWidth;
         if (!tuple || tuple->getTupleSize(attr) != static_cast<int>(width) ||
             layout.pointUV.size() != pointCount * width || layout.cornerPoints.size() != cornerCount) {
-            throw std::runtime_error("SmallCache experimental UVs do not match the geometry");
+            throw std::runtime_error("SmallCache predictive UVs do not match the geometry");
         }
         std::vector<float> palette(layout.pointUV.size());
         std::ranges::transform(layout.pointUV, palette.begin(),
@@ -591,7 +591,7 @@ void restoreLayout(GU_Detail& detail, const GeoLayout& layout)
         for (std::size_t i = 0; i < layout.seamCorners.size(); ++i) {
             const auto corner = layout.seamCorners[i];
             if (corner >= cornerCount || (i != 0 && corner <= layout.seamCorners[i - 1])) {
-                throw std::runtime_error("Invalid SmallCache experimental UV seam");
+                throw std::runtime_error("Invalid SmallCache predictive UV seam");
             }
             for (std::size_t c = 0; c < width; ++c) {
                 values[std::size_t(corner) * width + c] = decodedValue(layout.seamUV[i * width + c], layout.uvStep);
@@ -636,8 +636,8 @@ void saveGeo(const std::filesystem::path& path, const GU_Detail& detail, const G
     }
     const auto vertexOrder = nativeVertexOrder(detail);
     const bool numeric = !hasCustomPrimitives(detail);
-    const auto layout = settings.experimental && numeric
-        ? experimentalLayout(detail, settings, attributes, vertexOrder.empty(), check) : GeoLayout{};
+    const auto layout = settings.predictive && numeric
+        ? predictiveLayout(detail, settings, attributes, vertexOrder.empty(), check) : GeoLayout{};
     std::vector<FloatSource> sources;
     std::vector<IntSource> integers;
     if (numeric) {

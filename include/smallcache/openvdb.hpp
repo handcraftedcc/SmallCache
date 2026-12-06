@@ -1,13 +1,13 @@
 #pragma once
 
-#include <fastvdb/codec.hpp>
-#include <fastvdb/read_profile.hpp>
+#include <smallcache/codec.hpp>
+#include <smallcache/read_profile.hpp>
 #include <openvdb/openvdb.h>
 #include <filesystem>
 #include <functional>
 #include <string_view>
 
-namespace fastvdb {
+namespace smallcache {
 
 struct GridInput {
     openvdb::GridBase::ConstPtr grid;
@@ -21,7 +21,7 @@ struct EncodeSettings {
     Quality quality;
     std::function<Quality(std::string_view)> gridQuality;
     WorkCheck check;
-    SecondaryCompression secondaryCompression = SecondaryCompression::LZ4;
+    SecondaryCompression secondaryCompression = SecondaryCompression::Zstandard;
 };
 
 struct GridInfo {
@@ -36,4 +36,4 @@ openvdb::GridPtrVec readVDB(const std::filesystem::path& path, const GridFilter&
                            const WorkCheck& check = {}, ReadProfile* profile = nullptr);
 std::vector<GridInfo> info(const std::filesystem::path& path);
 
-} // namespace fastvdb
+} // namespace smallcache

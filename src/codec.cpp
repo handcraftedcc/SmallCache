@@ -1,11 +1,11 @@
-#include <fastvdb/codec.hpp>
+#include <smallcache/codec.hpp>
 #include "binary.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 
-namespace fastvdb {
+namespace smallcache {
 namespace {
 
 constexpr unsigned constant = 1;
@@ -38,11 +38,11 @@ void validateQuality(const Quality& quality)
     case Precision::Q16: case Precision::Raw:
         break;
     default:
-        throw std::invalid_argument("Invalid FastVDB precision");
+        throw std::invalid_argument("Invalid SmallCache precision");
     }
     if (!std::isfinite(quality.absoluteError) || quality.absoluteError < 0 ||
         !std::isfinite(quality.relativeError) || quality.relativeError < 0) {
-        throw std::invalid_argument("FastVDB error tolerances must be finite and nonnegative");
+        throw std::invalid_argument("SmallCache error tolerances must be finite and nonnegative");
     }
     switch (quality.codec) {
     case Codec::Quantization: case Codec::Wavelet:
@@ -58,14 +58,14 @@ void validateQuality(const Quality& quality)
         }
         break;
     default:
-        throw std::invalid_argument("Invalid FastVDB codec");
+        throw std::invalid_argument("Invalid SmallCache codec");
     }
 }
 
 void encodeComponent(Bytes& output, std::span<const float> samples, float background,
                      const Quality& quality)
 {
-    if (samples.size() > leafSize) throw std::invalid_argument("FastVDB block exceeds leaf size");
+    if (samples.size() > leafSize) throw std::invalid_argument("SmallCache block exceeds leaf size");
     if (samples.empty()) return;
     const auto first = samples.front();
     bool uniform = true;
@@ -145,7 +145,7 @@ void encodeComponent(Bytes& output, std::span<const float> samples, float backgr
 void decodeComponent(std::span<const std::uint8_t>& input, std::span<float> samples,
                      float background)
 {
-    if (samples.size() > leafSize) throw std::invalid_argument("FastVDB block exceeds leaf size");
+    if (samples.size() > leafSize) throw std::invalid_argument("SmallCache block exceeds leaf size");
     if (samples.empty()) return;
     const auto bits = get<std::uint8_t>(input);
     if (bits == constant) {
@@ -156,12 +156,12 @@ void decodeComponent(std::span<const std::uint8_t>& input, std::span<float> samp
         for (float& value : samples) value = get<float>(input);
         return;
     }
-    if (bits != 4 && bits != 8 && bits != 16) throw std::runtime_error("Invalid FastVDB block mode");
+    if (bits != 4 && bits != 8 && bits != 16) throw std::runtime_error("Invalid SmallCache block mode");
     const auto flags = get<std::uint8_t>(input);
     const auto low = get<float>(input);
     const auto high = get<float>(input);
     if (flags > 3 || !std::isfinite(low) || !std::isfinite(high) || low >= high) {
-        throw std::runtime_error("Invalid FastVDB quantization range");
+        throw std::runtime_error("Invalid SmallCache quantization range");
     }
     const auto top = levels(bits, flags);
     const auto mask = (1u << bits) - 1;
@@ -179,4 +179,4 @@ void decodeComponent(std::span<const std::uint8_t>& input, std::span<float> samp
     }
 }
 
-} // namespace fastvdb
+} // namespace smallcache

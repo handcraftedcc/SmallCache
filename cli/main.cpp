@@ -1,4 +1,4 @@
-#include <fastvdb/openvdb.hpp>
+#include <smallcache/openvdb.hpp>
 #include <openvdb/io/File.h>
 
 #include <algorithm>
@@ -16,7 +16,7 @@
 
 namespace {
 
-using namespace fastvdb;
+using namespace smallcache;
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 
@@ -149,14 +149,14 @@ struct Scratch {
     {
         std::mt19937_64 random(std::random_device{}());
         do {
-            directory = output.parent_path() / (".fvdb-benchmark-" + std::to_string(random()));
+            directory = output.parent_path() / (".smallvdb-benchmark-" + std::to_string(random()));
         } while (!fs::create_directory(directory));
     }
     ~Scratch()
     {
         std::error_code ignored;
         fs::remove(directory / "baseline.vdb", ignored);
-        fs::remove(directory / "test.fvdb", ignored);
+        fs::remove(directory / "test.smallvdb", ignored);
         fs::remove(directory, ignored);
     }
 };
@@ -175,9 +175,9 @@ void benchmark(const fs::path& input, const fs::path& output, const EncodeSettin
     csv << "mode,input_bytes,cache_bytes,save_ms,load_ms,grid_count,leaf_count,active_components,"
            "mae,rmse,max_error\n" << std::setprecision(9);
 
-    for (const std::string_view mode : {"vdb_float32", "vdb_half", "fvdb"}) {
-        const bool fast = mode == "fvdb";
-        const auto path = scratch.directory / (fast ? "test.fvdb" : "baseline.vdb");
+    for (const std::string_view mode : {"vdb_float32", "vdb_half", "smallvdb"}) {
+        const bool fast = mode == "smallvdb";
+        const auto path = scratch.directory / (fast ? "test.smallvdb" : "baseline.vdb");
         auto native = original;
         if (!fast) {
             for (auto& grid : native) {
@@ -275,16 +275,16 @@ int main(int argc, char** argv)
         } else if (command == "profile" && (argc == 3 || argc == 4)) {
             profileReads(argv[2], argc == 4 ? std::stoi(argv[3]) : 5);
         } else {
-            std::cerr << tool << " encode input.vdb output.fvdb [encode options]\n"
-                      << tool << " decode input.fvdb output.vdb [--grid name]\n"
-                      << tool << " info input.fvdb\n"
+            std::cerr << tool << " encode input.vdb output.smallvdb [encode options]\n"
+                      << tool << " decode input.smallvdb output.vdb [--grid name]\n"
+                      << tool << " info input.smallvdb\n"
                       << tool << " benchmark input.vdb results.csv [encode options]\n"
-                      << tool << " profile input.fvdb [repeats]\n"
+                      << tool << " profile input.smallvdb [repeats]\n"
                          "Encode options:\n"
                          "  --codec quantization [--bits adaptive|4|8|16|32] [--abs error] [--rel error]\n"
                          "  --codec zfp [--rate bits | --accuracy error]\n"
                          "  --codec wavelet [--abs error] [--rel error]\n"
-                         "  --secondary none|lz4|zstd (default: lz4)\n";
+                         "  --secondary zstd|lz4|none (default: zstd)\n";
             return command == "--help" ? 0 : 2;
         }
     } catch (const std::exception& error) {

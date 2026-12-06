@@ -5,7 +5,7 @@
 #include <cmath>
 #include <limits>
 
-namespace fastvdb {
+namespace smallcache {
 namespace {
 
 constexpr std::uint8_t zfpRateMode = 33, zfpAccuracyMode = 34, haarMode = 35;
@@ -14,7 +14,7 @@ void validateIndices(std::span<const std::uint16_t> active)
 {
     if (!active.empty() && (active.back() >= leafSize ||
         std::adjacent_find(active.begin(), active.end(), std::greater_equal<>{}) != active.end())) {
-        throw std::invalid_argument("Invalid FastVDB spatial sample indices");
+        throw std::invalid_argument("Invalid SmallCache spatial sample indices");
     }
 }
 
@@ -111,7 +111,7 @@ void decodeSpatialComponent(std::span<const std::uint8_t>& in, SpatialBlock& sam
     const auto bytes = get<std::uint16_t>(in);
     const auto exactCount = get<std::uint16_t>(in);
     if (!isSpatialMode(mode) || !bytes || bytes >= leafSize * sizeof(float) || exactCount > active.size()) {
-        throw std::runtime_error("Invalid FastVDB spatial record");
+        throw std::runtime_error("Invalid SmallCache spatial record");
     }
     auto exact = take(in, exactCount * sizeof(std::uint16_t));
     const auto payload = take(in, bytes);
@@ -125,14 +125,14 @@ void decodeSpatialComponent(std::span<const std::uint8_t>& in, SpatialBlock& sam
         const auto kind = code >> 9;
         entries = std::lower_bound(entries, active.end(), index);
         if (kind > 2 || entries == active.end() || *entries != index) {
-            throw std::runtime_error("Invalid FastVDB exact sample");
+            throw std::runtime_error("Invalid SmallCache exact sample");
         }
         samples[index] = kind == 2 ? background : kind == 1 ? -0.0f : 0.0f;
         ++entries;
     }
     for (auto index : active) {
-        if (!std::isfinite(samples[index])) throw std::runtime_error("Non-finite FastVDB reconstruction");
+        if (!std::isfinite(samples[index])) throw std::runtime_error("Non-finite SmallCache reconstruction");
     }
 }
 
-} // namespace fastvdb
+} // namespace smallcache

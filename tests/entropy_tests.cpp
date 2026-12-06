@@ -8,7 +8,7 @@
 #include <iostream>
 #include <random>
 
-using namespace fastvdb;
+using namespace smallcache;
 
 namespace {
 
@@ -125,7 +125,7 @@ void unitTests()
     const auto temp = std::filesystem::temp_directory_path();
     for (const auto& [kind, accepted] : {std::pair{ContainerKind::Geometry, true},
                                          std::pair{ContainerKind::VDB, false}}) {
-        const auto path = temp / "entropy_gate_test.fcache";
+        const auto path = temp / "entropy_gate_test.smallgeo";
         const auto data = skewed(5000, 1, 11);
         auto chunk = pack(ChunkKind::Native, 1, data, SecondaryCompression::Rans, 1);
         if (chunk.codec != SecondaryCompression::Rans) {

@@ -6,7 +6,7 @@
 #include <span>
 #include <vector>
 
-namespace fastvdb {
+namespace smallcache {
 
 // Rans (Geo only) is the dependency-free context-modelled rANS coder in entropy.cpp.
 enum class SecondaryCompression : std::uint8_t { None = 0, LZ4 = 1, Zstandard = 2, Rans = 3 };
@@ -58,4 +58,4 @@ void encodeSpatialComponent(Bytes& output, SpatialBlock samples, std::span<const
 void decodeSpatialComponent(std::span<const std::uint8_t>& input, SpatialBlock& samples,
                             std::span<const std::uint16_t> active, float background);
 
-} // namespace fastvdb
+} // namespace smallcache

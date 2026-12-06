@@ -86,7 +86,7 @@ def main():
     pngs = output / "render-frames"
     pngs.mkdir(exist_ok=True)
     hou.hipFile.load(args.scene.resolve().as_posix())
-    obj = hou.node("/obj/fastvdb_demo")
+    obj = hou.node("/obj/smallcache_demo")
     source, cache = obj.node("sample_vdb"), obj.node("sequence_cache")
     start, end = (int(f) for f in hou.playbar.playbackRange())
     bounds = hou.BoundingBox()

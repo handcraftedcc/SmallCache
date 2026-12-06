@@ -129,13 +129,13 @@ def main():
     frames = sorted(sample_dir.glob("TestVolume_v1.*.vdb"))
     verify(len(frames) >= 5, "Need at least five TestVolume_v1 frames")
     last = int(frames[-1].stem.split(".")[-1])
-    hip = output / "FastVDB_Demo.hiplc"
+    hip = output / "SmallCache_Demo.hiplc"
     hou.hipFile.clear(suppress_save_prompt=True)
     hou.hipFile.setName(hip.as_posix())
     hou.playbar.setFrameRange(1, last)
     hou.playbar.setPlaybackRange(1, 5)
     hou.setFrame(1)
-    obj = hou.node("/obj").createNode("geo", "fastvdb_demo")
+    obj = hou.node("/obj").createNode("geo", "smallcache_demo")
     for child in obj.children():
         child.destroy()
     source = obj.createNode("file", "sample_vdb")
@@ -143,7 +143,7 @@ def main():
     source.parm("file").set(f"$HIP/{relative}/TestVolume_v1.$F4.vdb")
     cache = obj.createNode("smallcache_vdb", "sequence_cache")
     cache.setInput(0, source)
-    cache.parm("file").set("$HIP/houdini-cache/sequence.$F4.fvdb")
+    cache.parm("file").set("$HIP/houdini-cache/sequence.$F4.smallvdb")
     verify(cache.parm("frame_mode").menuLabels() == ("Single Frame", "Frame Range"), "Frame modes missing")
     verify(cache.parmTuple("frames").eval() == (1, last, 1),
            f"Incorrect range defaults: {cache.parmTuple('frames').eval()}")
@@ -152,14 +152,14 @@ def main():
 
     writer = obj.createNode("smallcache_vdb", "single_frame")
     writer.setInput(0, source)
-    writer.parm("file").set("$HIP/houdini-cache/single.$F4.fvdb")
+    writer.parm("file").set("$HIP/houdini-cache/single.$F4.smallvdb")
     writer.parm("overrides").set(1)
     writer.parm("field1").set("vel")
     writer.parm("fieldprecision1").set(3)
     hou.setFrame(2)
     single_time = press_save(writer, "Saved 1 frame")
     read = cache_reader(obj, "vdb", "read_cache")
-    read.parm("file").set("$HIP/houdini-cache/single.0002.fvdb")
+    read.parm("file").set("$HIP/houdini-cache/single.0002.smallvdb")
     single_counts = compare(geometry(source), geometry(read))
     read.parm("gridpattern").set("vel")
     verify(list(signatures(geometry(read))) == ["vel"], "Reader grid filter failed")
@@ -170,14 +170,14 @@ def main():
     hou.setFrame(1)
     cache.parm("frame_mode").set(1)
     set_range(cache, 1, 5, 2)
-    duplicate = output / "houdini-cache/duplicate.fvdb"
+    duplicate = output / "houdini-cache/duplicate.smallvdb"
     previous_duplicate = modified(duplicate)
-    cache.parm("file").set("$HIP/houdini-cache/duplicate.fvdb")
+    cache.parm("file").set("$HIP/houdini-cache/duplicate.smallvdb")
     cache.parm("save").pressButton()
     verify("unique Cache File" in cache.parm("status").eval(), "Duplicate path validation did not run")
     verify(modified(duplicate) == previous_duplicate, "Duplicate path wrote a partial cache")
-    cache.parm("file").set("$HIP/houdini-cache/sequence.$F4.fvdb")
-    skipped = {output / f"houdini-cache/sequence.{frame:04d}.fvdb": None for frame in (2, 4)}
+    cache.parm("file").set("$HIP/houdini-cache/sequence.$F4.smallvdb")
+    skipped = {output / f"houdini-cache/sequence.{frame:04d}.smallvdb": None for frame in (2, 4)}
     skipped = {path: modified(path) for path in skipped}
     range_time = press_save(cache, "Saved 3 frames")
     verify(cache.parm("loadfromdisk").eval() == 1, "Saving did not enable disk mode")
@@ -190,10 +190,10 @@ def main():
         load_ms = round(1000 * (time.perf_counter() - started), 3)
         counts = compare(geometry(source), restored)
         native = sample_dir / f"TestVolume_v1.{frame:04d}.vdb"
-        encoded = output / f"houdini-cache/sequence.{frame:04d}.fvdb"
+        encoded = output / f"houdini-cache/sequence.{frame:04d}.smallvdb"
         results.append({
-            "frame": frame, "native_bytes": native.stat().st_size, "fvdb_bytes": encoded.stat().st_size,
-            "fvdb_load_ms": load_ms, "active_voxels": counts,
+            "frame": frame, "native_bytes": native.stat().st_size, "smallvdb_bytes": encoded.stat().st_size,
+            "smallvdb_load_ms": load_ms, "active_voxels": counts,
         })
     for path, previous in skipped.items():
         verify(modified(path) == previous, "Frame increment was ignored")
@@ -203,11 +203,11 @@ def main():
         verify(1 <= frame <= last, "Preview frame is outside the input sequence")
         late_writer = obj.createNode("smallcache_vdb", "preview_writer")
         late_writer.setInput(0, source)
-        late_writer.parm("file").set("$HIP/houdini-cache/preview.$F4.fvdb")
+        late_writer.parm("file").set("$HIP/houdini-cache/preview.$F4.smallvdb")
         hou.setFrame(frame)
         press_save(late_writer, "Saved 1 frame")
         late_reader = cache_reader(obj, "vdb", "preview_frame")
-        late_reader.parm("file").set(f"$HIP/houdini-cache/preview.{frame:04d}.fvdb")
+        late_reader.parm("file").set(f"$HIP/houdini-cache/preview.{frame:04d}.smallvdb")
         original = geometry(source)
         decoded = geometry(late_reader)
         compare(original, decoded)
@@ -223,7 +223,7 @@ def main():
     if args.full_sequence:
         with (output / "sequence.csv").open("w", newline="", encoding="utf-8") as report:
             rows = csv.writer(report)
-            rows.writerow(("frame", "native_bytes", "fastvdb_bytes", "native_ms", "fastvdb_ms",
+            rows.writerow(("frame", "native_bytes", "smallvdb_bytes", "native_ms", "smallvdb_ms",
                            "density_active", "vel_active"))
             for frame in range(1, end + 1):
                 hou.setFrame(frame)
@@ -235,7 +235,7 @@ def main():
                 load_compressed = (time.perf_counter() - start) * 1000
                 counts = compare(native, compressed)
                 rows.writerow((frame, frames[frame - 1].stat().st_size,
-                               (output / f"houdini-cache/sequence.{frame:04d}.fvdb").stat().st_size,
+                               (output / f"houdini-cache/sequence.{frame:04d}.smallvdb").stat().st_size,
                                round(load_native, 3), round(load_compressed, 3),
                                counts["density"], counts["vel"]))
                 report.flush()

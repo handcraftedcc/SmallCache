@@ -7,7 +7,7 @@
 #include <cstring>
 #include <memory>
 
-namespace fastvdb {
+namespace smallcache {
 namespace {
 
 struct ZfpContext {
@@ -23,7 +23,7 @@ struct ZfpContext {
     {
         if (!bits || !stream || !field) throw std::bad_alloc();
         if (stream_word_bits != 64 || zfp_codec_version != ZFP_CODEC) {
-            throw std::runtime_error("Incompatible FastVDB ZFP library");
+            throw std::runtime_error("Incompatible SmallCache ZFP library");
         }
     }
 
@@ -39,7 +39,7 @@ struct ZfpContext {
         zfp_stream_rewind(stream.get());
         const auto maximum = zfp_stream_maximum_size(stream.get(), field.get());
         if (maximum > sizeof(storage) - sizeof(std::uint64_t)) {
-            throw std::runtime_error("FastVDB ZFP buffer limit exceeded");
+            throw std::runtime_error("SmallCache ZFP buffer limit exceeded");
         }
         return maximum;
     }
@@ -89,4 +89,4 @@ void decodeZfp(std::span<const std::uint8_t> in, SpatialBlock& block, Codec code
     }
 }
 
-} // namespace fastvdb
+} // namespace smallcache

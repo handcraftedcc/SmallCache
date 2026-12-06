@@ -1,18 +1,18 @@
 #pragma once
 
-#include <fastvdb/codec.hpp>
-#include <fastvdb/read_profile.hpp>
+#include <smallcache/codec.hpp>
+#include <smallcache/read_profile.hpp>
 #include <filesystem>
 #include <fstream>
 #include <string>
 
-namespace fastvdb {
+namespace smallcache {
 
 enum class ContainerKind : std::uint8_t { VDB, Geometry };
 enum class ChunkKind : std::uint8_t {
     Metadata = 1, Tiles = 2, Leaves = 3, Native = 4, FloatTuples = 5, VertexOrder = 6,
     PointOrder = 8, Positions = 9, PointUV = 10, SeamCorners = 11, SeamUV = 12,
-    // Kinds 8-19 belong to the experimental layout stream (geometry_layout.cpp); kinds 20-29
+    // Kinds 8-19 belong to the predictive layout stream (geometry_layout.cpp); kinds 20-29
     // belong to numeric attribute streams (geometry.cpp). Add new kinds in these ranges.
     ConnectivityDelta = 13, PolygonSizes = 14, TopologyStart = 15, TopologySymbols = 16,
     TopologyExplicit = 17, TopologyNewPoints = 18,
@@ -75,4 +75,4 @@ private:
     ContainerKind kind;
 };
 
-} // namespace fastvdb
+} // namespace smallcache

@@ -110,6 +110,16 @@ def set_path(node, path):
     node.parm("file").set(path.as_posix())
 
 
+GEO_PRESETS = {
+    "lossless": (0.0, 0.0),
+    "high": (0.0001, 0.0001),
+    "balanced": (0.001, 0.001),
+    "compact": (0.005, 0.005),
+    "preview": (0.02, 0.01),
+    "draft": (0.1, 0.05),
+}
+
+
 def set_preset(node, name):
     """Choose a compression preset the way the UI does, so its callback fills in the settings."""
     node.parm("preset").set(name)
@@ -148,13 +158,19 @@ def check_lossy_overrides(obj, writer, reader, source, output):
     geometry.setPointFloatAttribValues("id", [0.123456 * i for i in range(count)])
     source = stash(obj, geometry, "attribute_overrides_source")
     writer.setInput(0, source)
-    path = output / "attribute-overrides.fcache"
+    path = output / "attribute-overrides.smallgeo"
     set_path(writer, path)
     set_path(reader, path)
+    assert writer.parm("attributepattern").eval() == "Cd N uv rest v"
+    presets = [item for item in writer.parm("preset").menuItems() if item != "custom"]
+    assert presets == list(GEO_PRESETS), presets
+    for name, (position_error, attribute_error) in GEO_PRESETS.items():
+        set_preset(writer, name)
+        assert writer.parm("preset").evalAsString() == name
+        assert abs(writer.parm("positionerror").eval() - position_error) < 1e-12, name
+        assert abs(writer.parm("attributeerror").eval() - attribute_error) < 1e-12, name
+        assert writer.parm("secondary").evalAsString() == "zstd", name
     set_preset(writer, "balanced")
-    assert writer.parm("positionerror").eval() == 0.001
-    assert writer.parm("attributeerror").eval() == 0.001
-    assert writer.parm("secondary").evalAsString() == "zstd"
     writer.parm("positionerror").set(0)
     writer.parm("positionerror").pressButton()
     assert writer.parm("preset").evalAsString() == "custom"
@@ -207,7 +223,7 @@ def check_lossy_overrides(obj, writer, reader, source, output):
     assert expected.primFloatAttribValues("foam") == actual.primFloatAttribValues("foam")
 
 
-def experimental_sources(obj, surface):
+def predictive_sources(obj, surface):
     mixed = hou.Geometry()
     mixed.merge(cooked(surface))
     for indices in ((0, 1, 98), (1, 2, 3, 4, 103)):
@@ -232,10 +248,10 @@ def experimental_sources(obj, surface):
     cloud.setPointIntAttribValues("id", order)
     cloud.addAttrib(hou.attribType.Point, "label", "")
     cloud.setPointStringAttribValues("label", ["even" if i % 2 == 0 else "odd" for i in order])
-    return stash(obj, mixed, "experimental_polys"), stash(obj, cloud, "experimental_points")
+    return stash(obj, mixed, "predictive_polys"), stash(obj, cloud, "predictive_points")
 
 
-def experimental_chunk_kinds(data):
+def predictive_chunk_kinds(data):
     count, directory = struct.unpack_from("<IQ", data, 12)
     for _ in range(count):
         start, end, role, name_length = struct.unpack_from("<QQBH", data, directory)
@@ -250,16 +266,16 @@ def experimental_chunk_kinds(data):
     return set()
 
 
-def check_experimental_cache(obj, cache, surface, interleaved, output):
-    mixed, cloud = experimental_sources(obj, surface)
-    cache.parm("experimental").set(1)
+def check_predictive_cache(obj, cache, surface, interleaved, output):
+    mixed, cloud = predictive_sources(obj, surface)
+    cache.parm("predictive").set(1)
     set_preset(cache, "compact")
     cache.parm("attributeoverrides").set(1)
     attribute_rule(cache, 1, "vertex", "uv", "absolute", 0.001)
     for name, source in (("mixed", mixed), ("pointcloud", cloud), ("interleaved", interleaved)):
         cache.parm("loadfromdisk").set(0)
         cache.setInput(0, source)
-        path = output / f"experimental-{name}.fcache"
+        path = output / f"predictive-{name}.smallgeo"
         set_path(cache, path)
         expected = cooked(source)
         save(cache)
@@ -272,23 +288,23 @@ def check_experimental_cache(obj, cache, surface, interleaved, output):
         error = max(math.dist(left[i:i+3], right[i:i+3]) for i in range(0, len(left), 3))
         assert error <= 0.005000001
         if name == "mixed":
-            assert {10, 11, 12} <= experimental_chunk_kinds(data)
-            assert experimental_chunk_kinds(data) & {13, 15}
+            assert {10, 11, 12} <= predictive_chunk_kinds(data)
+            assert predictive_chunk_kinds(data) & {13, 15}
             assert 0 < error
             a, b = expected.vertexFloatAttribValues("uv"), actual.vertexFloatAttribValues("uv")
             assert 0 < max(abs(x - y) for x, y in zip(a, b)) <= 0.001
             assert expected.primStringAttribValues("name") == actual.primStringAttribValues("name")
             assert expected.vertexFloatAttribValues("uv") == cooked(source).vertexFloatAttribValues("uv")
         elif name == "pointcloud":
-            assert {8, 9} <= experimental_chunk_kinds(data)
+            assert {8, 9} <= predictive_chunk_kinds(data)
             assert 0 < error
             assert expected.pointIntAttribValues("id") == actual.pointIntAttribValues("id")
             assert expected.pointStringAttribValues("label") == actual.pointStringAttribValues("label")
         else:
             assert expected.vertexFloatAttribValues("corner") == actual.vertexFloatAttribValues("corner")
 
-    # A disabled experimental setting can still play a frame that describes its own layout.
-    cache.parm("experimental").set(0)
+    # A disabled predictive setting can still play a frame that describes its own layout.
+    cache.parm("predictive").set(0)
     assert_structure(expected, cooked(cache))
     cache.parm("loadfromdisk").set(0)
     cache.parm("attributeoverrides").set(0)
@@ -366,21 +382,21 @@ def topology_sources():
     return sources
 
 
-def check_experimental_topology(obj, cache, output):
+def check_predictive_topology(obj, cache, output):
     """Geo 1.2 predictive connectivity and positions restore exact numbering and corner order."""
-    cache.parm("experimental").set(1)
+    cache.parm("predictive").set(1)
     set_preset(cache, "compact")
     for name, geometry in topology_sources().items():
         cache.parm("loadfromdisk").set(0)
         source = stash(obj, geometry, f"topology_{name}")
         cache.setInput(0, source)
-        path = output / f"topology-{name}.fcache"
+        path = output / f"topology-{name}.smallgeo"
         set_path(cache, path)
         expected = cooked(source)
         save(cache)
         data = path.read_bytes()
         assert struct.unpack_from("<4sHH", data) == (b"SCGE", 1, 0)
-        kinds = experimental_chunk_kinds(data)
+        kinds = predictive_chunk_kinds(data)
         assert kinds & {13, 15} and not kinds & {7}, (name, kinds)
         actual = cooked(cache)
         assert_structure(expected, actual)
@@ -510,7 +526,7 @@ def main():
 
     for kind, source in (("particles", cloud), ("surface", surface), ("empty", stash(obj, hou.Geometry(), "empty"))):
         writer.setInput(0, source)
-        path = output / f"{kind}.fcache"
+        path = output / f"{kind}.smallgeo"
         set_path(writer, path)
         set_path(reader, path)
         expected = cooked(source)
@@ -536,8 +552,8 @@ def main():
     packed = obj.createNode("pack")
     packed.setInput(0, surface)
     writer.setInput(0, packed)
-    set_path(writer, output / "packed.fcache")
-    set_path(reader, output / "packed.fcache")
+    set_path(writer, output / "packed.smallgeo")
+    set_path(reader, output / "packed.smallgeo")
     save(writer)
     original_pack, = cooked(packed).prims()
     restored_pack, = cooked(reader).prims()
@@ -549,24 +565,24 @@ def main():
 
     interleaved = stash(obj, interleaved_vertices(), "interleaved")
     writer.setInput(0, interleaved)
-    set_path(writer, output / "interleaved.fcache")
-    set_path(reader, output / "interleaved.fcache")
+    set_path(writer, output / "interleaved.smallgeo")
+    set_path(reader, output / "interleaved.smallgeo")
     save(writer)
     expected, actual = cooked(interleaved), cooked(reader)
     assert_structure(expected, actual)
     assert expected.vertexFloatAttribValues("corner") == actual.vertexFloatAttribValues("corner")
 
     check_lossy_overrides(obj, writer, reader, surface, output)
-    check_experimental_cache(obj, cache, surface, interleaved, output)
-    check_experimental_topology(obj, cache, output)
+    check_predictive_cache(obj, cache, surface, interleaved, output)
+    check_predictive_topology(obj, cache, output)
 
     switch = obj.createNode("switch")
     switch.setInput(0, cloud)
     switch.setInput(1, surface)
     switch.parm("input").setExpression("$F % 2")
     cache.setInput(0, switch)
-    set_path(cache, output / "sequence.$F4.fcache")
-    set_path(reader, output / "sequence.$F4.fcache")
+    set_path(cache, output / "sequence.$F4.smallgeo")
+    set_path(reader, output / "sequence.$F4.smallgeo")
     set_preset(cache, "custom")
     cache.parm("positionerror").set(0.005)
     cache.parm("attributeerror").set(0.002)
@@ -600,8 +616,8 @@ def main():
         assert actual.pointFloatAttribValuesAsString("P") == cooked(reader).pointFloatAttribValuesAsString("P")
         print(f"Frame {frame} max position error {max_error:.7g}")
 
-    invalid = output / "corrupted.fcache"
-    data = bytearray((output / "sequence.0002.fcache").read_bytes())
+    invalid = output / "corrupted.smallgeo"
+    data = bytearray((output / "sequence.0002.smallgeo").read_bytes())
     data[52] ^= 1
     invalid.write_bytes(data)
     set_path(reader, invalid)
@@ -615,7 +631,7 @@ def main():
     def attribute_roundtrip(geometry, tolerance):
         source = stash(obj, geometry, "attribute_storage_roundtrip")
         writer.setInput(0, source)
-        path = output / "attribute-storage.fcache"
+        path = output / "attribute-storage.smallgeo"
         set_path(writer, path)
         set_path(reader, path)
         set_preset(writer, "lossless")
@@ -630,9 +646,9 @@ def main():
     check_numeric_attributes(numeric_storage_geometry(obj), attribute_roundtrip)
 
     if args.background:
-        set_path(cache, output / "background.$F4.fcache")
+        set_path(cache, output / "background.$F4.smallgeo")
         cache.parm("loadfromdisk").set(0)
-        cache.parm("experimental").set(1)
+        cache.parm("predictive").set(1)
         cache.parm("attributeoverrides").set(1)
         attribute_rule(cache, 1, "point", "v", "exact")
         hou.setFrame(2)

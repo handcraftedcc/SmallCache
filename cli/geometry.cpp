@@ -29,11 +29,11 @@ fs::path pathFromUtf8(const char* name)
 GeoPreset parsePreset(std::string_view name)
 {
     if (name == "lossless") return GeoPreset::Lossless;
-    if (name == "fast") return GeoPreset::Fast;
-    if (name == "production") return GeoPreset::Production;
+    if (name == "high") return GeoPreset::High;
     if (name == "balanced") return GeoPreset::Balanced;
     if (name == "compact") return GeoPreset::Compact;
     if (name == "preview") return GeoPreset::Preview;
+    if (name == "draft") return GeoPreset::Draft;
     throw std::invalid_argument("Invalid geometry preset: " + std::string(name));
 }
 
@@ -70,15 +70,15 @@ GeoAttributeOverride parseAttributeOverride(const std::string& selector, FloatEr
 Options parseOptions(int argc, char** argv)
 {
     auto preset = GeoPreset::Lossless;
-    bool experimental = false;
+    bool predictive = false;
     std::optional<double> positionError, attributeError;
-    std::optional<fastvdb::SecondaryCompression> secondary;
+    std::optional<smallcache::SecondaryCompression> secondary;
     std::optional<int> zstdLevel;
     GeoAttributes attributes;
     for (int i = 4; i < argc;) {
         const std::string_view option = argv[i++];
-        if (option == "--experimental") {
-            experimental = true;
+        if (option == "--predictive") {
+            predictive = true;
             continue;
         }
         if (i >= argc) throw std::invalid_argument("Missing value for " + std::string(option));
@@ -86,7 +86,7 @@ Options parseOptions(int argc, char** argv)
         if (option == "--preset") {
             preset = parsePreset(value);
         } else if (option == "--secondary") {
-            using fastvdb::SecondaryCompression;
+            using smallcache::SecondaryCompression;
             if (value == "lz4") secondary = SecondaryCompression::LZ4;
             else if (value == "zstd") secondary = SecondaryCompression::Zstandard;
             else if (value == "none") secondary = SecondaryCompression::None;
@@ -114,7 +114,7 @@ Options parseOptions(int argc, char** argv)
         }
     }
     auto settings = geoSettings(preset);
-    settings.experimental = experimental;
+    settings.predictive = predictive;
     if (positionError) settings.positionError = *positionError;
     if (attributeError) settings.attributeError = *attributeError;
     if (secondary) settings.compression = *secondary;
@@ -144,7 +144,7 @@ void benchmark(const char* input, const fs::path& report, const Options& options
     const auto workspace = report.parent_path() / (".smallcache-benchmark-" + std::to_string(stamp));
     if (!fs::create_directory(workspace)) throw std::runtime_error("Could not create benchmark workspace");
     const auto native = workspace / "frame.bgeo.sc";
-    const auto encoded = workspace / "frame.fcache";
+    const auto encoded = workspace / "frame.smallgeo";
     const auto cleanup = [&] {
         std::error_code ignored;
         fs::remove(native, ignored);
@@ -176,7 +176,7 @@ void benchmark(const char* input, const fs::path& report, const Options& options
         output << "bgeo.sc," << fs::file_size(native) << ',' << ms(nativeSaved - nativeStart)
                << ',' << ms(nativeLoaded - nativeSaved);
         counts(restoredNative);
-        output << "fcache," << fs::file_size(encoded) << ',' << ms(geoSaved - geoStart)
+        output << "smallgeo," << fs::file_size(encoded) << ',' << ms(geoSaved - geoStart)
                << ',' << ms(geoLoaded - geoSaved);
         counts(restoredGeo);
         output.close();
@@ -224,14 +224,15 @@ int geoCommand(int argc, char** argv)
         benchmark(argv[2], pathFromUtf8(argv[3]), parseOptions(argc, argv));
         return 0;
     }
-    std::cerr << "smallcache geo encode input.bgeo.sc output.fcache [options]\n"
-                 "smallcache geo decode input.fcache output.bgeo.sc\n"
+    std::cerr << "smallcache geo encode input.bgeo.sc output.smallgeo [options]\n"
+                 "smallcache geo decode input.smallgeo output.bgeo.sc\n"
                  "smallcache geo benchmark input.bgeo.sc results.csv [options]\n"
-                 "Options: --preset lossless|fast|production|balanced|compact|preview\n"
-                 "         --experimental\n"
-                 "         --secondary lz4|zstd|none|rans (default: preset)\n"
+                 "Options: --preset lossless|high|balanced|compact|preview|draft (default lossless)\n"
+                 "         --predictive\n"
+                 "         --secondary zstd|lz4|none|rans (default zstd)\n"
                  "         --zstd-level 1-9 (default 5; 1 fastest, 9 smallest)\n"
-                 "         --position-error distance --attribute-error value --attributes 'pattern'\n"
+                 "         --position-error distance --attribute-error value\n"
+                 "         --attributes 'pattern' (attributes using --attribute-error, default 'Cd N uv rest v')\n"
                  "         --exclude-attributes 'pattern' (leave out, e.g. paradigm_profile)\n"
                  "         --keep-attribute [owner:]pattern\n"
                  "         --attribute-absolute [owner:]pattern value\n"
@@ -240,6 +241,6 @@ int geoCommand(int argc, char** argv)
 #else
     std::cerr << "Geo encode, decode and benchmark require the Houdini adapter.\n";
 #endif
-    std::cerr << "smallcache geo info input.fcache\n";
+    std::cerr << "smallcache geo info input.smallgeo\n";
     return command == "--help" ? 0 : 2;
 }

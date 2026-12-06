@@ -17,16 +17,16 @@
 namespace smallcache {
 namespace {
 
-using fastvdb::Bytes;
-using fastvdb::Chunk;
-using fastvdb::ChunkKind;
-using fastvdb::ContainerKind;
-using fastvdb::Reader;
-using fastvdb::SecondaryCompression;
-using fastvdb::Writer;
-using fastvdb::get;
-using fastvdb::put;
-using fastvdb::take;
+using smallcache::Bytes;
+using smallcache::Chunk;
+using smallcache::ChunkKind;
+using smallcache::ContainerKind;
+using smallcache::Reader;
+using smallcache::SecondaryCompression;
+using smallcache::Writer;
+using smallcache::get;
+using smallcache::put;
+using smallcache::take;
 
 constexpr std::size_t blockElements = 512;
 constexpr std::size_t nativeChunkBytes = 2 * 1024 * 1024;
@@ -172,7 +172,7 @@ std::size_t planeCost(std::span<const std::uint64_t> values, unsigned plane, boo
 void encodeComponent(Bytes& out, std::span<const float> samples, FloatError error, const FloatCoding& coding)
 {
     const auto first = samples.front();
-    if (std::ranges::all_of(samples, [first](float x) { return fastvdb::sameFloat(x, first); })) {
+    if (std::ranges::all_of(samples, [first](float x) { return smallcache::sameFloat(x, first); })) {
         put(out, std::uint8_t{0});
         put(out, first);
         return;
@@ -626,7 +626,7 @@ void writeChunkedStream(Writer& writer, std::uint64_t elements, std::uint32_t wi
         }
         chunks.assign(counts.size(), Chunk{});
         tbb::parallel_for(std::size_t{0}, counts.size(), [&](std::size_t i) {
-            const fastvdb::GeoZstdLevelScope level(zstdLevel);
+            const smallcache::GeoZstdLevelScope level(zstdLevel);
             chunks[i] = encode(std::span<const T>(inputs[i]), counts[i]);
         });
         for (const auto& chunk : chunks) writer.write(chunk);
@@ -674,7 +674,7 @@ class NativeOutput final : public std::streambuf {
 public:
     NativeOutput(Writer& writer, SecondaryCompression compression, const Check& check)
         : writer(writer), compression(compression), check(check), buffer(nativeChunkBytes),
-          zstdLevel(fastvdb::geoZstdLevel()),
+          zstdLevel(smallcache::geoZstdLevel()),
           batch(std::size_t(std::max(4, tbb::this_task_arena::max_concurrency())))
     {
         reset();
@@ -716,7 +716,7 @@ private:
         if (pending.empty()) return;
         std::vector<Chunk> chunks(pending.size());
         tbb::parallel_for(std::size_t{0}, pending.size(), [&](std::size_t i) {
-            const fastvdb::GeoZstdLevelScope level(zstdLevel);
+            const smallcache::GeoZstdLevelScope level(zstdLevel);
             const auto size = static_cast<std::uint32_t>(pending[i].size());
             chunks[i] = pack(ChunkKind::Native, size, std::move(pending[i]), compression);
         });
@@ -753,12 +753,14 @@ bool FloatError::isValid() const
 GeoSettings geoSettings(GeoPreset preset)
 {
     switch (preset) {
+    // Position error, then attribute error, in Houdini units. Every tier uses Zstandard: on
+    // quantized data LZ4 files are up to twice as large for a similar save time.
     case GeoPreset::Lossless: return {};
-    case GeoPreset::Fast: return {0.001, 0.001, SecondaryCompression::LZ4};
-    case GeoPreset::Production: return {0.0001, 0.0001, SecondaryCompression::LZ4};
-    case GeoPreset::Balanced: return {0.001, 0.001, SecondaryCompression::Zstandard};
-    case GeoPreset::Compact: return {0.005, 0.005, SecondaryCompression::Zstandard};
-    case GeoPreset::Preview: return {0.025, 0.025, SecondaryCompression::LZ4};
+    case GeoPreset::High: return {0.0001, 0.0001};
+    case GeoPreset::Balanced: return {0.001, 0.001};
+    case GeoPreset::Compact: return {0.005, 0.005};
+    case GeoPreset::Preview: return {0.02, 0.01};
+    case GeoPreset::Draft: return {0.1, 0.05};
     case GeoPreset::Custom: break;
     }
     throw std::invalid_argument("Invalid SmallCache Geo preset");
@@ -769,7 +771,7 @@ void writeGeometry(const std::filesystem::path& path, const GeoSettings& setting
                    std::span<const std::uint64_t> vertexOrder, const Check& check, const GeoLayout& layout,
                    std::span<const IntSource> integers)
 {
-    const fastvdb::GeoZstdLevelScope zstdLevel(settings.zstdLevel);
+    const smallcache::GeoZstdLevelScope zstdLevel(settings.zstdLevel);
     Writer writer(path, ContainerKind::Geometry);
     std::set<std::pair<AttributeOwner, std::string>> seen;
     const auto beginAttribute = [&](const FloatAttribute& attr, double gridStep) {
@@ -879,8 +881,8 @@ void readGeometry(const std::filesystem::path& path, const NativeSink& native,
         vertexOrder(order);
         streams = streams.first(streams.size() - 1);
     }
-    if (!streams.empty() && streams.back().components == fastvdb::geometryLayoutStream) {
-        if (!layout) throw std::runtime_error("SmallCache Geo requires an experimental geometry decoder");
+    if (!streams.empty() && streams.back().components == smallcache::geometryLayoutStream) {
+        if (!layout) throw std::runtime_error("SmallCache Geo requires an predictive geometry decoder");
         reader.beginStream(streams.back());
         layout(readGeoLayout(reader, check));
         streams = streams.first(streams.size() - 1);
@@ -944,8 +946,8 @@ std::vector<GeoStreamInfo> geometryInfo(const std::filesystem::path& path)
     const Reader reader(path, ContainerKind::Geometry);
     std::vector<GeoStreamInfo> streams;
     for (const auto& entry : reader.streams()) {
-        if (entry.components == fastvdb::geometryLayoutStream) {
-            streams.push_back({"Experimental geometry", entry.end - entry.begin, {}});
+        if (entry.components == smallcache::geometryLayoutStream) {
+            streams.push_back({"Predictive layout", entry.end - entry.begin, {}});
             continue;
         }
         if (entry.components == vertexOrderStream) {

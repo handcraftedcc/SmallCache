@@ -18,12 +18,12 @@
 #include <windows.h>
 #endif
 
-namespace fastvdb {
+namespace smallcache {
 namespace {
 
 constexpr std::uint32_t magic(ContainerKind kind)
 {
-    return kind == ContainerKind::VDB ? 0x42445646 : 0x45474353; // FVDB / SCGE
+    return kind == ContainerKind::VDB ? 0x44564353 : 0x45474353; // SCVD / SCGE
 }
 constexpr std::size_t headerSize = 32;
 constexpr std::size_t chunkHeaderSize = 20;
@@ -68,7 +68,7 @@ Bytes bloscPack(const Bytes& data, SecondaryCompression secondary, unsigned shuf
                                         shuffleWidth ? shuffleWidth : 1, data.size(), data.data(),
                                         out.data(), out.size(), compressor, 0, 1);
     if (size < 0 && secondary == SecondaryCompression::Zstandard) {
-        throw std::runtime_error("Could not compress FastVDB chunk with Zstandard");
+        throw std::runtime_error("Could not compress SmallCache chunk with Zstandard");
     }
     if (size > 0 && static_cast<std::size_t>(size) < data.size()) {
         out.resize(size);
@@ -90,7 +90,7 @@ int geoZstdLevel() { return threadGeoZstdLevel; }
 Chunk pack(ChunkKind kind, std::uint32_t count, Bytes data, SecondaryCompression secondary,
            unsigned shuffleWidth)
 {
-    if (data.empty() || data.size() > chunkLimit) throw std::runtime_error("Invalid FastVDB chunk size");
+    if (data.empty() || data.size() > chunkLimit) throw std::runtime_error("Invalid SmallCache chunk size");
     Chunk chunk{kind, SecondaryCompression::None, count, static_cast<std::uint32_t>(data.size()), {}};
     switch (secondary) {
     case SecondaryCompression::None: break;
@@ -127,7 +127,7 @@ Chunk pack(ChunkKind kind, std::uint32_t count, Bytes data, SecondaryCompression
         }
         break;
     }
-    default: throw std::runtime_error("Invalid FastVDB secondary compression");
+    default: throw std::runtime_error("Invalid SmallCache secondary compression");
     }
     chunk.data = std::move(data);
     return chunk;
@@ -138,7 +138,7 @@ Bytes unpack(Chunk chunk, ReadProfile::Duration* checksumTime, ReadProfile::Dura
     {
         const StageTimer timer(checksumTime);
         if (~accumulateChecksum(chunk.checksumSeed, chunk.data) != chunk.expectedChecksum) {
-            throw std::runtime_error("FastVDB chunk checksum mismatch");
+            throw std::runtime_error("SmallCache chunk checksum mismatch");
         }
     }
     const StageTimer timer(decompressTime);
@@ -147,12 +147,12 @@ Bytes unpack(Chunk chunk, ReadProfile::Duration* checksumTime, ReadProfile::Dura
     std::size_t bytes = 0;
     if (blosc_cbuffer_validate(chunk.data.data(), chunk.data.size(), &bytes) ||
         bytes != chunk.rawSize) {
-        throw std::runtime_error("Invalid FastVDB C-Blosc chunk");
+        throw std::runtime_error("Invalid SmallCache C-Blosc chunk");
     }
     if (chunk.codec == SecondaryCompression::Zstandard) {
         const auto* library = blosc_cbuffer_complib(chunk.data.data());
         if (!library || std::string_view(library) != BLOSC_ZSTD_LIBNAME) {
-            throw std::runtime_error("Invalid FastVDB Zstandard chunk");
+            throw std::runtime_error("Invalid SmallCache Zstandard chunk");
         }
         if (blosc_compname_to_compcode(BLOSC_ZSTD_COMPNAME) < 0) {
             throw std::runtime_error("This C-Blosc build does not support Zstandard");
@@ -160,7 +160,7 @@ Bytes unpack(Chunk chunk, ReadProfile::Duration* checksumTime, ReadProfile::Dura
     }
     Bytes data(bytes);
     if (blosc_decompress_ctx(chunk.data.data(), data.data(), data.size(), 1) != int(bytes)) {
-        throw std::runtime_error("Could not decompress FastVDB chunk");
+        throw std::runtime_error("Could not decompress SmallCache chunk");
     }
     return data;
 }
@@ -320,7 +320,7 @@ void Reader::beginStream(const StreamEntry& entry)
 
 Chunk Reader::read(ReadProfile* profile)
 {
-    if (remaining < chunkHeaderSize) throw std::runtime_error("Missing FastVDB chunk header");
+    if (remaining < chunkHeaderSize) throw std::runtime_error("Missing SmallCache chunk header");
     const auto read = [&](std::size_t size) {
         const StageTimer timer(profile ? &profile->fileRead : nullptr);
         return readBytes(stream, size);
@@ -342,7 +342,7 @@ Chunk Reader::read(ReadProfile* profile)
         (chunk.codec == SecondaryCompression::None ? bytes != chunk.rawSize
          : entropyCoded ? bytes < 2 || bytes >= chunk.rawSize
          : !compressed || bytes < BLOSC_MIN_HEADER_LENGTH || bytes >= chunk.rawSize)) {
-        throw std::runtime_error("Invalid FastVDB chunk header");
+        throw std::runtime_error("Invalid SmallCache chunk header");
     }
     chunk.data = read(bytes);
     chunk.checksumSeed = accumulateChecksum(~0u, std::span(header).first(chunkHeaderSize - 4));
@@ -351,4 +351,4 @@ Chunk Reader::read(ReadProfile* profile)
     return chunk;
 }
 
-} // namespace fastvdb
+} // namespace smallcache

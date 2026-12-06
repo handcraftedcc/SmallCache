@@ -13,8 +13,12 @@ struct GeoAttributeOverride {
     FloatError error;
 };
 
+// Attributes quantized with the attribute error unless the user chooses others: colour, normals,
+// texture coordinates, rest positions and velocity all tolerate an absolute error.
+inline constexpr const char* defaultQuantizedAttributes = "Cd N uv rest v";
+
 struct GeoAttributes {
-    UT_StringHolder pattern;
+    UT_StringHolder pattern{defaultQuantizedAttributes};
     std::vector<GeoAttributeOverride> overrides;
     // Houdini wildcard patterns for attributes of any owner to leave out of the cache entirely,
     // e.g. solver profiling data. Point P is never excluded.

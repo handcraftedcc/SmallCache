@@ -1,4 +1,4 @@
-#include <fastvdb/openvdb.hpp>
+#include <smallcache/openvdb.hpp>
 
 #include <bit>
 #include <cmath>
@@ -9,7 +9,7 @@
 
 namespace {
 
-using namespace fastvdb;
+using namespace smallcache;
 namespace fs = std::filesystem;
 
 void require(bool condition, const char* message)
@@ -115,8 +115,8 @@ void checkSpatialCodec()
 
 void checkRoundtrip()
 {
-    const fs::path path = "fastvdb-roundtrip.fvdb";
-    const fs::path invalid = "fastvdb-invalid.fvdb";
+    const fs::path path = "smallcache-roundtrip.smallvdb";
+    const fs::path invalid = "smallcache-invalid.smallvdb";
     struct Cleanup {
         fs::path a, b;
         ~Cleanup() { std::error_code error; fs::remove(a, error); fs::remove(b, error); }

@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <span>
 
-namespace fastvdb {
+namespace smallcache {
 
 inline constexpr auto crcTables = [] {
     std::array<std::array<std::uint32_t, 256>, 8> tables{};
@@ -40,4 +40,4 @@ inline std::uint32_t accumulateChecksum(std::uint32_t crc, std::span<const std::
     return crc;
 }
 
-} // namespace fastvdb
+} // namespace smallcache

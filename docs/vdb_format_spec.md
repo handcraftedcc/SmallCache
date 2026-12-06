@@ -4,7 +4,7 @@ A file holds the grids for one frame. All numeric fields use explicit little-end
 
 ## Header and directory
 
-The 32-byte header contains the four-byte magic `FVDB`, a `u16` major version, a `u16` minor version, a reserved `u32` (zero), the grid count as `u32`, the grid-directory offset as `u64`, and the total file size as `u64`.
+The 32-byte header contains the four-byte magic `SCVD`, a `u16` major version, a `u16` minor version, a reserved `u32` (zero), the grid count as `u32`, the grid-directory offset as `u64`, and the total file size as `u64`.
 
 Writers emit version 1.0, and readers reject any other version. A frame can mix every chunk codec and value mode below.
 

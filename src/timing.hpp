@@ -1,8 +1,8 @@
 #pragma once
 
-#include <fastvdb/read_profile.hpp>
+#include <smallcache/read_profile.hpp>
 
-namespace fastvdb {
+namespace smallcache {
 
 class StageTimer {
 public:
@@ -23,4 +23,4 @@ private:
     Clock::time_point start;
 };
 
-} // namespace fastvdb
+} // namespace smallcache

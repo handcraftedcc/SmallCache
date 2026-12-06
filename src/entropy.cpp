@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace fastvdb::entropy {
+namespace smallcache::entropy {
 namespace {
 
 constexpr unsigned scaleBits = 12;
@@ -61,7 +61,7 @@ inline unsigned contextOf(unsigned mode, unsigned width, unsigned plane, std::ui
     }
 }
 
-[[noreturn]] void fail() { throw std::runtime_error("Invalid FastVDB rANS chunk"); }
+[[noreturn]] void fail() { throw std::runtime_error("Invalid SmallCache rANS chunk"); }
 
 void putVarint(Bytes& out, std::uint32_t value)
 {
@@ -435,4 +435,4 @@ Bytes decode(std::span<const std::uint8_t> input, std::size_t rawSize)
     return output;
 }
 
-} // namespace fastvdb::entropy
+} // namespace smallcache::entropy

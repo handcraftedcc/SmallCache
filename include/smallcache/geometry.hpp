@@ -1,6 +1,6 @@
 #pragma once
 
-#include <fastvdb/codec.hpp>
+#include <smallcache/codec.hpp>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -13,13 +13,14 @@
 namespace smallcache {
 
 enum class AttributeOwner : std::uint8_t { Point = 1, Vertex, Primitive, Detail };
-enum class GeoPreset { Lossless, Fast, Production, Balanced, Compact, Preview, Custom };
+// Ordered from exact to smallest. The order matches the Houdini preset menu.
+enum class GeoPreset { Lossless, High, Balanced, Compact, Preview, Draft, Custom };
 
 struct GeoSettings {
     double positionError = 0;
     double attributeError = 0;
-    fastvdb::SecondaryCompression compression = fastvdb::SecondaryCompression::Zstandard;
-    bool experimental = false;
+    smallcache::SecondaryCompression compression = smallcache::SecondaryCompression::Zstandard;
+    bool predictive = false;
     // Zstandard effort from 1 (fastest) to 9 (smallest, much slower). Used by the Zstandard and
     // rANS secondary codecs.
     int zstdLevel = 5;

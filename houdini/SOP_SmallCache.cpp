@@ -1,5 +1,5 @@
 #include <UT/UT_DSOVersion.h>
-#include <fastvdb/openvdb.hpp>
+#include <smallcache/openvdb.hpp>
 #include "geometry.hpp"
 
 #include <GA/GA_Handle.h>
@@ -23,10 +23,10 @@
 
 namespace {
 
-using fastvdb::Precision;
-using fastvdb::Quality;
-using fastvdb::Codec;
-using fastvdb::SecondaryCompression;
+using smallcache::Precision;
+using smallcache::Quality;
+using smallcache::Codec;
+using smallcache::SecondaryCompression;
 namespace fs = std::filesystem;
 enum class Family { VDB, Geo };
 
@@ -42,8 +42,8 @@ std::u8string lowerExtension(const fs::path& path)
 constexpr auto vdbFileParms = R"DS(
     parm {
         name "file" label "Cache File" type file
-        default { "$HIP/cache/$OS.$F4.fvdb" }
-        parmtag { "filechooser_pattern" "*.fvdb" }
+        default { "$HIP/cache/$OS.$F4.smallvdb" }
+        parmtag { "filechooser_pattern" "*.smallvdb" }
         parmtag { "filechooser_mode" "read_and_write" }
     }
     parm {
@@ -55,16 +55,16 @@ constexpr auto vdbFileParms = R"DS(
 constexpr auto geoFileParms = R"DS(
     parm {
         name "file" label "Cache File" type file
-        default { "$HIP/cache/$OS.$F4.fcache" }
-        parmtag { "filechooser_pattern" "*.fcache" }
+        default { "$HIP/cache/$OS.$F4.smallgeo" }
+        parmtag { "filechooser_pattern" "*.smallgeo" }
         parmtag { "filechooser_mode" "read_and_write" }
     }
 )DS";
 
-constexpr auto experimentalGeoParm = R"DS(
+constexpr auto predictiveGeoParm = R"DS(
     parm {
-        name "experimental" label "Experimental Geometry" type toggle default { "0" }
-        help "Use experimental compression when saving polygon meshes and point clouds."
+        name "predictive" label "Predictive Encoding" type toggle default { "0" }
+        help "Codes polygon connectivity from neighbouring polygons and predicts positions and UVs from adjacent corners. Mesh caches are about 15% smaller when lossless and 35-45% smaller with a position error, but saving and loading take about twice as long. Point clouds gain little."
     }
 )DS";
 
@@ -143,16 +143,18 @@ constexpr auto vdbCompressionParms = R"DS(
     group {
         name "compression" label "Compression Settings"
         parm {
-            name "preset" label "Compression Preset" type ordinal default { "1" }
+            name "preset" label "Compression Preset" type ordinal default { "2" }
             menu {
-                "high" "High Fidelity"
-                "balanced" "Balanced"
-                "compact" "Compact"
-                "lossless" "Lossless"
+                "lossless" "Lossless (Exact Values)"
+                "high" "High Quality (0.03% Error)"
+                "balanced" "Balanced (0.3% Error)"
+                "compact" "Compact (1.5% Error)"
+                "preview" "Preview (3% Error)"
+                "draft" "Draft (6% Error, Smallest)"
                 "custom" "Custom"
             }
             disablewhen "{ codec == zfp_rate } { codec == zfp_accuracy }"
-            help "Choosing a preset fills in Precision, Absolute Error, and Relative Error. Editing any of those settings switches the preset to Custom. ZFP codecs use their own rate or accuracy instead."
+            help "Ordered from exact values to the smallest files. Choosing a preset fills in Precision, Absolute Error, Relative Error, and Secondary Compression. Editing any of those settings switches the preset to Custom. The percentage is the Relative Error. ZFP codecs use their own rate or accuracy instead."
         }
         parm {
             name "codec" label "Codec" type ordinal default { "0" }
@@ -183,8 +185,9 @@ constexpr auto vdbCompressionParms = R"DS(
             hidewhen "{ codec == zfp_rate } { codec == zfp_accuracy } { precision == raw } { codec == quantization precision != adaptive }"
         }
         parm {
-            name "secondary" label "Secondary Compression" type ordinal default { "1" }
+            name "secondary" label "Secondary Compression" type ordinal default { "2" }
             menu { "none" "None" "lz4" "LZ4" "zstd" "Zstandard" }
+            help "Zstandard gives the smallest files at about the same speed as LZ4. None stores the chunks directly."
         }
         multiparm {
             name "overrides" label "Per-Grid Overrides" default 0
@@ -205,15 +208,15 @@ constexpr auto geoCompressionParms = R"DS(
         parm {
             name "preset" label "Compression Preset" type ordinal default { "0" }
             menu {
-                "lossless" "Lossless"
-                "fast" "Fast"
-                "production" "Production"
-                "balanced" "Balanced"
-                "compact" "Compact"
-                "preview" "Preview"
+                "lossless" "Lossless (Exact Values)"
+                "high" "High Quality (0.1 mm)"
+                "balanced" "Balanced (1 mm)"
+                "compact" "Compact (5 mm)"
+                "preview" "Preview (2 cm)"
+                "draft" "Draft (10 cm, Smallest)"
                 "custom" "Custom"
             }
-            help "Choosing a preset fills in the settings below. Editing any of those settings switches the preset to Custom."
+            help "Ordered from exact values to the smallest files. The distance is the Max Position Error, assuming 1 Houdini unit is 1 metre. Choosing a preset fills in Max Position Error, Max Attribute Component Error, and Secondary Compression. Editing any of those settings switches the preset to Custom."
         }
         parm {
             name "positionerror" label "Max Position Error (Houdini Units)" type float default { "0" }
@@ -228,7 +231,7 @@ constexpr auto geoCompressionParms = R"DS(
         parm {
             name "secondary" label "Secondary Compression" type ordinal default { "1" }
             menu { "lz4" "LZ4" "zstd" "Zstandard" "none" "None" "rans" "Entropy (rANS)" }
-            help "LZ4 saves and loads fastest. Zstandard gives smaller files. Entropy (rANS) keeps the smaller of rANS and Zstandard per chunk."
+            help "Zstandard is used by every preset. LZ4 saves a little faster, but lossy files can be twice as large. Entropy (rANS) keeps the smaller of rANS and Zstandard per chunk and is slower."
         }
         parm {
             name "zstdlevel" label "Zstandard Level" type integer default { "5" }
@@ -237,8 +240,8 @@ constexpr auto geoCompressionParms = R"DS(
             help "Zstandard effort, also used by Entropy (rANS). 1 is fastest, 9 gives the smallest files but saves much more slowly. Loading speed is about the same at every level."
         }
         parm {
-            name "attributepattern" label "Quantize Attributes" type string default { "" }
-            help "Optional Houdini wildcard patterns for Float32 and Float16 attributes that use Max Attribute Component Error. Use Attribute Overrides to give a match its own error limit or keep it exact."
+            name "attributepattern" label "Quantize Attributes" type string default { "Cd N uv rest v" }
+            help "Houdini wildcard patterns for Float32 and Float16 attributes that use Max Attribute Component Error. The default covers colour, normals, UVs, rest positions, and velocity. Clear it to keep all attributes other than P exact. Use Attribute Overrides to give a match its own error limit or keep it exact."
         }
         parm {
             name "excludeattributes" label "Exclude Attributes" type string default { "" }
@@ -364,7 +367,7 @@ private:
     void loadVdb(const fs::path& path, fpreal time, const smallcache::Check& check)
     {
         const auto pattern = text("gridpattern", time);
-        const auto grids = fastvdb::readVDB(path,
+        const auto grids = smallcache::readVDB(path,
             [&](std::string_view name) { return matches(std::string(name), pattern); }, check);
         if (grids.empty()) throw std::runtime_error("No VDB grids matched the grid pattern");
         for (const auto& grid : grids) {
@@ -384,14 +387,14 @@ private:
     {
         const auto value = text("file", time);
         auto path = fs::path(std::u8string_view(reinterpret_cast<const char8_t*>(value.c_str())));
-        const auto expected = family == Family::VDB ? u8".fvdb" : u8".fcache";
+        const auto expected = family == Family::VDB ? u8".smallvdb" : u8".smallgeo";
         if (lowerExtension(path) != expected) {
             throw std::runtime_error(std::string("Cache File must end in ") + cacheExtension());
         }
         return path;
     }
 
-    const char* cacheExtension() const { return family == Family::VDB ? ".fvdb" : ".fcache"; }
+    const char* cacheExtension() const { return family == Family::VDB ? ".smallvdb" : ".smallgeo"; }
 
     static constexpr exint customPreset = static_cast<exint>(smallcache::GeoPreset::Custom);
 
@@ -470,7 +473,7 @@ private:
         settings.positionError = evalFloat("positionerror", 0, time);
         settings.attributeError = evalFloat("attributeerror", 0, time);
         settings.compression = geoSecondary(time);
-        settings.experimental = evalInt("experimental", 0, time) != 0;
+        settings.predictive = evalInt("predictive", 0, time) != 0;
         settings.zstdLevel = static_cast<int>(std::clamp<exint>(evalInt("zstdlevel", 0, time), 1, 9));
         return settings;
     }
@@ -502,9 +505,9 @@ private:
         return attributes;
     }
 
-    fastvdb::EncodeSettings vdbCompression(fpreal time)
+    smallcache::EncodeSettings vdbCompression(fpreal time)
     {
-        fastvdb::EncodeSettings settings;
+        smallcache::EncodeSettings settings;
         const auto codec = evalInt("codec", 0, time);
         switch (codec) {
         case 0: case 3:
@@ -554,7 +557,9 @@ private:
         return settings;
     }
 
-    static constexpr exint vdbCustomPreset = 4;
+    // Menu indices of the VDB preset and secondary compression parms.
+    static constexpr exint vdbCustomPreset = 6;
+    static constexpr exint vdbZstandard = 2;
 
     static exint precisionIndex(Precision value)
     {
@@ -568,14 +573,17 @@ private:
         throw std::runtime_error("Invalid SmallCache VDB precision");
     }
 
-    // Values of the High Fidelity, Balanced, Compact, and Lossless presets.
+    // Values of the Lossless, High Quality, Balanced, Compact, Preview, and Draft presets. Every
+    // preset also selects Zstandard, which is smaller than LZ4 at a similar speed.
     static Quality vdbPresetQuality(exint preset)
     {
         switch (preset) {
-        case 0: return {Precision::Adaptive, 0.0000001f, 0.0003f};
-        case 1: return {};
-        case 2: return {Precision::Adaptive, 0.00001f, 0.015f};
-        case 3: return {Precision::Raw, 0, 0};
+        case 0: return {Precision::Raw, 0, 0};
+        case 1: return {Precision::Adaptive, 0.0000001f, 0.0003f};
+        case 2: return {};
+        case 3: return {Precision::Adaptive, 0.00001f, 0.015f};
+        case 4: return {Precision::Adaptive, 0.00001f, 0.03f};
+        case 5: return {Precision::Adaptive, 0.00001f, 0.06f};
         default: throw std::runtime_error("Invalid SmallCache VDB compression preset");
         }
     }
@@ -593,6 +601,7 @@ private:
         setInt("precision", 0, time, precisionIndex(quality.precision));
         setFloat("absolute", 0, time, quality.absoluteError);
         setFloat("relative", 0, time, quality.relativeError);
+        setInt("secondary", 0, time, vdbZstandard);
     }
 
 public:
@@ -617,7 +626,8 @@ public:
             const auto expected = vdbPresetQuality(preset);
             const auto same = [](double a, double b) { return std::abs(a - b) <= 1e-6 * std::max(1e-12, std::abs(b)); };
             const bool raw = expected.precision == Precision::Raw;
-            if (self.evalInt("precision", 0, time) != precisionIndex(expected.precision) ||
+            if (self.evalInt("secondary", 0, time) != vdbZstandard ||
+                self.evalInt("precision", 0, time) != precisionIndex(expected.precision) ||
                 (!raw && (!same(self.evalFloat("absolute", 0, time), expected.absoluteError) ||
                           !same(self.evalFloat("relative", 0, time), expected.relativeError)))) {
                 self.setInt("preset", 0, time, vdbCustomPreset);
@@ -699,7 +709,7 @@ private:
     void saveVdb(const fs::path& path, const GU_Detail& detail, fpreal time, const smallcache::Check& check)
     {
         const auto pattern = text("gridpattern", time);
-        std::vector<fastvdb::GridInput> grids;
+        std::vector<smallcache::GridInput> grids;
         const GA_ROHandleS names(detail.findPrimitiveAttribute("name"));
         for (GA_Iterator it(detail.getPrimitiveRange()); !it.atEnd(); ++it) {
             const auto* primitive = detail.getPrimitive(*it);
@@ -717,7 +727,7 @@ private:
         }
         auto settings = vdbCompression(time);
         settings.check = check;
-        fastvdb::writeVDB(path, grids, settings);
+        smallcache::writeVDB(path, grids, settings);
     }
 
     Family family;
@@ -727,7 +737,7 @@ template<Family family>
 void registerNode(OP_OperatorTable* table, const char* type, const char* name)
 {
     static const std::string ds = std::string("{ name parameters\n") + loadParm + reloadParm +
-        (family == Family::Geo ? experimentalGeoParm : "") +
+        (family == Family::Geo ? predictiveGeoParm : "") +
         (family == Family::VDB ? vdbFileParms : geoFileParms) + saveParms +
         (family == Family::VDB ? vdbCompressionParms : geoCompressionParms) + "}";
     static PRM_TemplateBuilder builder(UT_StringHolder(type), ds.c_str());
@@ -744,6 +754,7 @@ void registerNode(OP_OperatorTable* table, const char* type, const char* name)
             builder.setCallback("precision", SmallCacheSop::vdbValueChanged);
             builder.setCallback("absolute", SmallCacheSop::vdbValueChanged);
             builder.setCallback("relative", SmallCacheSop::vdbValueChanged);
+            builder.setCallback("secondary", SmallCacheSop::vdbValueChanged);
         } else {
             builder.setCallback("preset", SmallCacheSop::geoPresetChanged);
             builder.setCallback("positionerror", SmallCacheSop::geoValueChanged);

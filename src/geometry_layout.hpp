@@ -5,8 +5,8 @@
 
 namespace smallcache {
 
-void writeGeoLayout(fastvdb::Writer& writer, const GeoLayout& layout,
-                    fastvdb::SecondaryCompression compression, const Check& check);
-GeoLayout readGeoLayout(fastvdb::Reader& reader, const Check& check);
+void writeGeoLayout(smallcache::Writer& writer, const GeoLayout& layout,
+                    smallcache::SecondaryCompression compression, const Check& check);
+GeoLayout readGeoLayout(smallcache::Reader& reader, const Check& check);
 
 } // namespace smallcache
