@@ -1,6 +1,8 @@
 # SmallCache
 
-SmallCache is a CPU cache for Houdini geometry and VDB volumes. Each frame has its own file, so you can scrub or load frames in any order.
+An experimental, open-source, and very much vibe-coded way to get smaller file sizes when caching VDB and geometry sequences in Houdini.
+
+SmallCache adds two SOPs, **SmallCache VDB** and **SmallCache Geo**, that save and load compressed caches on the CPU. Each frame has its own file, so you can scrub or load frames in any order. [How the compression works](#how-the-compression-works) explains what happens to your data; most of the heavy lifting is done by compression libraries that already ship with Houdini.
 
 ## Houdini workflow
 
@@ -66,23 +68,73 @@ The test volume frame has density and velocity grids with 41 million active valu
 
 **Secondary Compression** defaults to **Zstandard**, which every preset uses. On the test volume it gave files 3–37% smaller than **LZ4** at about the same speed. Choose **None** to store the chunks directly. The [VDB format specification](docs/vdb_format_spec.md) describes the container.
 
-## Build and launch on Windows
+## How the compression works
 
-Use CMake, MSVC v143 x64, and the HDK for the Houdini build where you intend to load the plugin. SmallCache was built with Houdini 22.0.508.
+Every cache is made in two stages. First, SmallCache's own code turns the data into compact, predictable bytes: it rounds floating-point values to within your error limits, stores small differences instead of full values, and predicts values from their neighbours. Second, a general-purpose compressor squeezes those bytes. The first stage is a set of fairly simple transforms written for this project. The second stage, and most of the infrastructure, comes from libraries that already ship with Houdini.
 
-```powershell
-$hfs = 'C:/Program Files/Side Effects Software/Houdini 22.0.508'
-cmake -S . -B build -A x64 -T v143 "-DHoudini_DIR=$hfs/toolkit/cmake"
-cmake --build build --config Release
+| Component | Source | Used for |
+| --- | --- | --- |
+| C-Blosc with LZ4 and Zstandard | Ships with Houdini | Secondary compression of every chunk |
+| OpenVDB | Ships with Houdini | Reading and writing VDB grids, metadata, and transforms |
+| oneTBB | Ships with Houdini | Encoding, compressing, and decoding chunks in parallel |
+| Houdini geometry serialization (HDK) | Ships with Houdini | Topology, groups, attribute definitions, and any data outside the numeric streams |
+| LLNL ZFP 1.0.1 | Downloaded and statically linked at build time | The two ZFP codecs on SmallCache VDB only |
+| Quantization, prediction, Haar wavelet, rANS coder, container | SmallCache | Everything described below |
 
-$repo = (Get-Location).Path.Replace('\', '/')
-$env:HOUDINI_PACKAGE_DIR = $repo
-& "$hfs/bin/houdinifx.exe"
+### The container
+
+Both cache types use the same container. Each frame is one file with a 32-byte header, a directory, and a series of chunks. Each chunk holds up to 16 MiB before compression, carries a CRC-32 checksum, and decodes on its own, so SmallCache can compress and decompress chunks on all CPU cores at once and still write them in a fixed order. A chunk that doesn't get smaller is stored as is. Each save writes a temporary file next to the destination and swaps it in at the end, so an interrupted save never leaves a half-written frame. The [Geo](docs/geo_format_spec.md) and [VDB](docs/vdb_format_spec.md) format specifications describe the bytes in full.
+
+### SmallCache VDB
+
+The sparse structure of each grid is kept exactly: tiles, leaf positions, active masks, the background value, and grid metadata and transforms. Inactive voxels that differ from the background are stored raw. Only the values of active voxels are compressed, one 8 × 8 × 8 leaf and one component at a time, using the selected **Codec**:
+
+- **Quantization** stores a leaf's lowest and highest value, then each voxel as a 4-, 8-, or 16-bit step between them. Two codes can be reserved so that exact zeros and the exact background value survive. With **Adaptive** precision, SmallCache picks the fewest bits whose rounding error stays within the larger of **Absolute Error** and **Relative Error** × the largest magnitude in that leaf. If no bit depth fits, the leaf keeps its original floats. A leaf where every value is the same stores one value.
+- **ZFP** uses the LLNL ZFP library on the leaf's eight 4 × 4 × 4 blocks, either at a fixed number of bits per voxel or within a fixed absolute error.
+- **Haar Wavelet** splits the leaf into averages and differences along X, Y, and Z, three levels deep, so smooth regions turn into mostly zero coefficients. It rounds the coefficients to a step size and stores them as variable-length integers. After reconstructing the leaf, it checks the result against the error tolerances.
+- **Lossless** keeps the original floats. Level-set grids always use it, because small errors in a signed distance field move the surface.
+
+The encoded leaves are grouped into chunks and compressed with Blosc using Zstandard or LZ4.
+
+### SmallCache Geo
+
+SmallCache Geo splits each frame in two. Float and integer attributes that it can encode, including `P`, go into their own numeric streams. Everything else is saved with Houdini's own binary geometry format. That includes topology, groups, strings, arrays, attribute definitions, and any primitive types SmallCache doesn't handle. In that native part, the attributes it encodes separately are filled with zeros, which compress to almost nothing.
+
+Each numeric stream is split into blocks of 512 elements. For each component of each block, the encoder tries every valid mode and keeps the smallest:
+
+- **Constant**: one value for the whole block.
+- **Range quantization**: the block's minimum and maximum, then 1- to 24-bit steps between them.
+- **Grid prediction**: values are snapped to a grid whose spacing is just under twice the allowed error, and only the difference from the previous value is stored. Neighbouring points usually have similar values, so the differences are small. They are written either as byte planes or bit-packed.
+- **Lossless modes**: the original bits split into byte planes, or, for Float32 and Float16, the difference between consecutive values in a sign-aware integer form.
+
+The encoder decodes every block again and checks it against your limits before keeping it. Blocks with infinities, NaNs, negative zero, or subnormal numbers use a lossless mode. Float16 attributes are checked after rounding back to Float16. Integer attributes, such as `id`, are always lossless: each block stores a constant, the differences between consecutive values, or offsets from the block's minimum, again as byte planes.
+
+All chunks then go through Blosc using Zstandard at the chosen **Zstandard Level**, or LZ4. The integer streams of Predictive Encoding are also tried with Blosc's bit-shuffle filter, which groups bits of equal significance together, and keep whichever version is smaller.
+
+**Predictive Encoding** adds a layout stream for polygon meshes and point clouds:
+
+- **Connectivity**: each polygon corner is coded relative to the open edges of polygons already written, so a corner that continues the surface usually costs only a small symbol. SmallCache also tries a simpler delta code for point numbers and keeps whichever is smaller for the frame.
+- **Positions**: each point is predicted from three already-decoded corners of its polygon (parallelogram prediction), and only the rounded difference is stored.
+- **UVs**: values shared by a point's corners are stored once per point, with exceptions listed only at seams.
+- **Point clouds**: points can be stored in Z-order (Morton) so that nearby points sit next to each other in the file. SmallCache uses that order only when it saves space, counting the cost of storing the original point numbers.
+
+**Entropy (rANS)** replaces Blosc for a chunk when it does better. It is a range asymmetric numeral system coder written for SmallCache. It codes each byte plane separately with probabilities that depend on the neighbouring values, and per chunk keeps the smaller of rANS and Zstandard.
+
+## Build SmallCache for your Houdini version
+
+SmallCache is a compiled HDK plugin, and there are no prebuilt binaries, so you build it for the Houdini version you use. It was developed and tested with Houdini 22.0.508 on Windows, including Houdini Indie.
+
+**Let your coding agent build it.** If you use a coding agent such as Claude Code, open it in a folder where it can clone the repository and paste this prompt:
+
+```text
+Build and install the SmallCache Houdini plugin for my Houdini version. Clone
+https://github.com/handcraftedcc/FastVDB.git, then follow the "For agents" section of
+BUILD.md in that repository.
 ```
 
-The build creates `dso/SmallCache.dll`. The package directory lets Houdini discover `SmallCache.json`. For a persistent installation, copy the JSON into your versioned Houdini `packages` directory and set `SMALLCACHE` in that copy to the absolute repository path.
+The agent asks which Houdini version to use if you have several, and shows you the package file before installing it. Review any commands it asks to run that you don't recognise.
 
-The build fetches and statically links [LLNL ZFP 1.0.1](https://github.com/LLNL/zfp/releases/tag/1.0.1). For an offline build, configure with `-DFETCHCONTENT_SOURCE_DIR_SMALLCACHE_ZFP=<path-to-extracted-zfp-1.0.1>`. The Houdini build uses bundled OpenVDB, oneTBB and C-Blosc with LZ4 and Zstandard. For a standalone build configure with `-DSMALLCACHE_HOUDINI=OFF` and provide these dependencies. Geo container inspection works in the standalone build. Geo encode, decode, and benchmarking use the Houdini adapter.
+**Build it yourself.** [BUILD.md](BUILD.md) lists what you need and walks through building, trying, and permanently installing the plugin.
 
 ## Command line and verification
 

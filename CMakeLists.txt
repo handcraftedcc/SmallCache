@@ -68,7 +68,9 @@ if(SMALLCACHE_HOUDINI)
     target_link_libraries(smallcache_cli PRIVATE smallcache_houdini_geo)
     add_library(SmallCache SHARED houdini/SOP_SmallCache.cpp)
     target_link_libraries(SmallCache PRIVATE smallcache_openvdb smallcache_houdini_geo)
-    houdini_configure_target(SmallCache INSTDIR "${PROJECT_SOURCE_DIR}/dso")
+    # One folder per Houdini build, e.g. builds/houdini22.0.508/dso. SmallCache.json adds the
+    # folder matching the running Houdini version to HOUDINI_PATH, so several builds can coexist.
+    houdini_configure_target(SmallCache INSTDIR "${PROJECT_SOURCE_DIR}/builds/houdini${Houdini_VERSION}/dso")
 endif()
 
 if(BUILD_TESTING)

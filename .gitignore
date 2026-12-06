@@ -1,4 +1,5 @@
 /build/
-/dso/
+/build-*/
+/builds/
 __pycache__/
 /samples

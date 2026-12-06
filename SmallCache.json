@@ -5,5 +5,8 @@
             "SMALLCACHE": "$HOUDINI_PACKAGE_PATH"
         }
     ],
-    "hpath": "$SMALLCACHE"
+    "hpath": [
+        "$SMALLCACHE",
+        "$SMALLCACHE/builds/houdini$HOUDINI_VERSION"
+    ]
 }
