@@ -14,6 +14,7 @@
 #include <PRM/PRM_TemplateBuilder.h>
 #include <SOP/SOP_Node.h>
 #include <UT/UT_Interrupt.h>
+#include <tools/henv.h>
 
 #include <algorithm>
 #include <array>
@@ -733,6 +734,21 @@ private:
     Family family;
 };
 
+// SmallCache.json sets SMALLCACHE to the repository, which holds the node icons. Falls back to a
+// built-in Houdini icon when the package variable or the file is missing.
+std::string nodeIcon(const char* file, const char* fallback)
+{
+    if (const char* root = HoudiniGetenv("SMALLCACHE"); root && *root) {
+        const auto path = fs::path(std::u8string_view(reinterpret_cast<const char8_t*>(root))) / "icons" / file;
+        std::error_code error;
+        if (fs::is_regular_file(path, error)) {
+            const auto text = path.generic_u8string();
+            return std::string(text.begin(), text.end());
+        }
+    }
+    return fallback;
+}
+
 template<Family family>
 void registerNode(OP_OperatorTable* table, const char* type, const char* name)
 {
@@ -764,7 +780,8 @@ void registerNode(OP_OperatorTable* table, const char* type, const char* name)
     }
     auto* op = new OP_Operator(type, name, SmallCacheSop::create<family>, builder.templates(), 0u, 1u);
     op->setOpTabSubMenuPath(family == Family::VDB ? "SmallCache/VDB" : "SmallCache/Geo");
-    op->setIconName(family == Family::VDB ? "SOP_vdb" : "SOP_filecache");
+    op->setIconName(family == Family::VDB ? nodeIcon("TinyVDB.svg", "SOP_vdb").c_str()
+                                          : nodeIcon("TinyGeo.svg", "SOP_filecache").c_str());
     table->addOperator(op);
 }
 
